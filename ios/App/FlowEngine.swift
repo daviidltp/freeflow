@@ -171,12 +171,15 @@ final class FlowEngine: ObservableObject {
 
         do {
             try WAVWriter.write(samples: samples, sampleRate: 16_000, to: fileURL)
+            // Turbo: mucho más rápido que whisper-large-v3 y casi igual de preciso.
             let transcription = try TranscriptionService(
                 apiKey: apiKey,
+                transcriptionModel: "whisper-large-v3-turbo",
                 language: language.isEmpty ? nil : language,
                 vocabularyPrompt: VocabularyReplacements.transcriptionPrompt(fromVocabulary: vocabulary)
             )
             let raw = try await transcription.transcribe(fileURL: fileURL)
+            let transcribedAt = Date()
             try Task.checkCancellation()
 
             var text = raw
@@ -196,6 +199,14 @@ final class FlowEngine: ObservableObject {
                 // Si la limpieza falla, mejor el texto en bruto que nada.
             }
             try Task.checkCancellation()
+            let cleanedAt = Date()
+            FlowShared.logTiming(.init(
+                date: startedAt,
+                audioSeconds: seconds,
+                transcribeMs: Int(transcribedAt.timeIntervalSince(startedAt) * 1000),
+                cleanupMs: Int(cleanedAt.timeIntervalSince(transcribedAt) * 1000),
+                totalMs: Int(cleanedAt.timeIntervalSince(startedAt) * 1000)
+            ))
 
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if text == "EMPTY" { text = "" }

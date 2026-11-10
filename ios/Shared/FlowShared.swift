@@ -38,8 +38,14 @@ enum FlowShared {
 
     // MARK: - Archivos
 
-    private static let folder = FileManager.default
-        .containerURL(forSecurityApplicationGroupIdentifier: appGroup)
+    /// En la raíz del contenedor del App Group iOS no deja escribir: los archivos
+    /// van en Library/Caches/ipc.
+    private static let folder: URL? = {
+        guard let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) else { return nil }
+        let folder = root.appendingPathComponent("Library/Caches/ipc", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }()
 
     private static func url(_ name: String) -> URL? {
         folder?.appendingPathComponent(name)
@@ -91,6 +97,22 @@ enum FlowShared {
     }
 
     static func readOrder() -> Order? { read(Order.self, from: "order.json") }
+
+    // MARK: - Tiempos de cada dictado (para medir qué tarda)
+
+    struct Timing: Codable {
+        var date: Date
+        var audioSeconds: Double
+        var transcribeMs: Int
+        var cleanupMs: Int
+        var totalMs: Int
+    }
+
+    static func logTiming(_ timing: Timing) {
+        var list = read([Timing].self, from: "timings.json") ?? []
+        list.append(timing)
+        write(Array(list.suffix(30)), to: "timings.json")
+    }
 
     // MARK: - Nivel del micrófono
 

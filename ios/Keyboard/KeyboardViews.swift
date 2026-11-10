@@ -20,11 +20,10 @@ struct FreeFlowKeyboardView: View {
     private var coversKeys: Bool { model.state != .idle || model.menuOpen }
 
     var body: some View {
-        // El modelo cambia la distribución (completa/reducida): se pide de nuevo.
-        let layout = controller.services.layoutService.keyboardLayout(for: controller.state.keyboardContext)
         ZStack {
+            // Sin distribución fija: KeyboardKit la recalcula con cada cambio de
+            // mayúsculas o de tipo. El .id la rehace al encoger/ampliar.
             KeyboardView(
-                layout: layout,
                 state: controller.state,
                 services: controller.services,
                 buttonContent: { $0.view },
