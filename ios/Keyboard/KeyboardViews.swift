@@ -29,15 +29,18 @@ struct KeyboardRootView: View {
         .padding(.top, 6)
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .overlay(alignment: .top) {
+        .overlay(alignment: .bottom) {
             if let message = model.message {
                 Text(message)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.black.opacity(0.85), in: Capsule())
-                    .padding(.top, 4)
+                    .padding(.bottom, 10)
                     .transition(.opacity)
             }
         }
@@ -245,20 +248,25 @@ private struct LetterRows: View {
     ]
 
     var body: some View {
-        VStack(spacing: 10) {
-            letterRow(rows[0])
-            letterRow(rows[1])
-            HStack(spacing: 6) {
-                ShiftKey(model: model).frame(width: 48)
-                Spacer(minLength: 4)
-                letterRow(rows[2])
-                Spacer(minLength: 4)
-                DeleteKey(model: model)
+        GeometryReader { geo in
+            // Todas las letras miden lo mismo, como en el teclado de Apple.
+            let keyWidth = (geo.size.width - 9 * 6) / 10
+            VStack(spacing: 10) {
+                letterRow(rows[0], width: keyWidth)
+                letterRow(rows[1], width: keyWidth)
+                HStack(spacing: 0) {
+                    ShiftKey(model: model).frame(width: keyWidth * 1.3)
+                    Spacer(minLength: 6)
+                    letterRow(rows[2], width: keyWidth)
+                    Spacer(minLength: 6)
+                    DeleteKey(model: model, width: keyWidth * 1.3)
+                }
             }
         }
+        .frame(height: 3 * 44 + 2 * 10)
     }
 
-    private func letterRow(_ keys: [String]) -> some View {
+    private func letterRow(_ keys: [String], width: CGFloat) -> some View {
         HStack(spacing: 6) {
             ForEach(keys, id: \.self) { key in
                 let shown = model.isUppercase ? key.uppercased() : key
@@ -267,6 +275,7 @@ private struct LetterRows: View {
                 }) {
                     model.typeLetter(shown)
                 }
+                .frame(width: width)
             }
         }
     }
@@ -466,13 +475,14 @@ private struct SpecialKey: View {
 /// Borrar: un toque borra uno; mantenido, borra seguido.
 private struct DeleteKey: View {
     @ObservedObject var model: KeyboardModel
+    var width: CGFloat = 48
     @State private var repeatTask: Task<Void, Never>?
 
     var body: some View {
         Image(systemName: "delete.left")
             .font(.system(size: 18))
             .foregroundStyle(KeyColors.text)
-            .frame(width: 48, height: 44)
+            .frame(width: width, height: 44)
             .background(KeyColors.special, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .shadow(color: .black.opacity(0.25), radius: 0, y: 1)
             .contentShape(Rectangle())

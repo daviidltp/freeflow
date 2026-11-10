@@ -13,13 +13,19 @@ struct SettingsScreen: View {
         NavigationStack {
             Form {
                 Section("General") {
-                    Picker("Idioma", selection: $language) {
+                    Picker(selection: $language) {
                         ForEach(AppSettings.languages, id: \.code) { Text($0.name).tag($0.code) }
+                    } label: {
+                        row("Idioma", "En qué idioma dictas")
                     }
-                    Picker("Apagar el micrófono", selection: $disableAfter) {
+                    Picker(selection: $disableAfter) {
                         ForEach(AppSettings.disableOptions, id: \.minutes) { Text($0.label).tag($0.minutes) }
+                    } label: {
+                        row("Apagar el micrófono", "Cuándo se apaga FreeFlow si no dictas")
                     }
-                    Toggle("Vibración al teclear", isOn: $haptics)
+                    Toggle(isOn: $haptics) {
+                        row("Vibración al teclear", "Notar cada tecla del teclado de FreeFlow")
+                    }
                 }
                 Section {
                     Button("Sincronizar ahora") { dictionary.sync() }
@@ -37,6 +43,8 @@ struct SettingsScreen: View {
                 }
             }
             .font(Fonts.sans(16))
+            .scrollContentBackground(.hidden)
+            .background(Palette.background)
             .navigationTitle("Ajustes")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -52,6 +60,14 @@ struct SettingsScreen: View {
             }
         }
     }
+}
+
+private func row(_ title: String, _ subtitle: String) -> some View {
+    VStack(alignment: .leading, spacing: 3) {
+        Text(title).font(Fonts.sans(16, weight: .medium))
+        Text(subtitle).font(Fonts.sans(13)).foregroundStyle(Palette.muted)
+    }
+    .padding(.vertical, 6)
 }
 
 struct KeyboardSetupView: View {

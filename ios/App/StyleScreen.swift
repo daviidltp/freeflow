@@ -90,7 +90,7 @@ struct StyleCard: View {
             .background(Palette.accentSoft.opacity(0.45), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .padding(14)
-        .card()
+        .card(radius: 10)
         .foregroundStyle(Palette.foreground)
     }
 }

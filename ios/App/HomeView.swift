@@ -104,12 +104,12 @@ struct HomeView: View {
     private var stats: some View {
         VStack(spacing: 12) {
             TabView(selection: $statPage) {
-                statCard(big: "\(totalWords.formatted()) palabras", small: "dictadas hasta ahora").tag(0)
-                statCard(big: wpm > 0 ? "\(wpm) ppm" : "— ppm", small: "es tu velocidad hablando").tag(1)
-                statCard(big: activeDays == 1 ? "1 día" : "\(activeDays) días", small: "usando FreeFlow").tag(2)
+                statCard(big: "\(totalWords.formatted()) palabras", small: "dictadas hasta ahora", color: Palette.teal, background: Palette.statBlue).tag(0)
+                statCard(big: activeDays == 1 ? "1 día" : "\(activeDays) días", small: "usando FreeFlow", color: Palette.orange, background: Palette.statRose).tag(1)
+                statCard(big: wpm > 0 ? "\(wpm) ppm" : "— ppm", small: "es tu velocidad hablando", color: Palette.teal, background: Palette.statBlue).tag(2)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: 168)
+            .frame(height: 212)
 
             HStack(spacing: 7) {
                 ForEach(0..<3, id: \.self) { index in
@@ -123,18 +123,18 @@ struct HomeView: View {
         }
     }
 
-    private func statCard(big: String, small: String) -> some View {
+    private func statCard(big: String, small: String, color: Color, background: Color) -> some View {
         VStack(spacing: 6) {
             Text(big)
-                .font(Fonts.serif(48))
-                .foregroundStyle(Palette.teal)
+                .font(Fonts.serif(58))
+                .foregroundStyle(color)
                 .minimumScaleFactor(0.6)
                 .lineLimit(1)
             Text(small).font(Fonts.sans(15)).foregroundStyle(Palette.foreground)
         }
         .padding(.horizontal, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Palette.tertiary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(background, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .padding(.horizontal, 1)
     }
 

@@ -52,6 +52,7 @@ struct DictionaryScreen: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .contentMargins(.horizontal, 16, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .refreshable { store.sync() }
 

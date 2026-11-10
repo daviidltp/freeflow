@@ -27,7 +27,7 @@ struct MainView: View {
                     screen(title: "Estilo") { StyleScreen() }
                 }
             }
-            .tint(Palette.foreground)
+            .tint(Palette.accent)
 
             if menuOpen {
                 Color.black.opacity(0.35).ignoresSafeArea()
@@ -70,6 +70,7 @@ struct MainView: View {
                             withAnimation(.spring(duration: 0.3)) { menuOpen = true }
                         } label: {
                             Image(systemName: "line.3.horizontal")
+                                .foregroundStyle(Palette.foreground)
                         }
                         .accessibilityLabel("Menú")
                     }

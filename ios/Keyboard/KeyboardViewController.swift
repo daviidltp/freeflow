@@ -96,7 +96,9 @@ final class KeyboardModel: ObservableObject {
     weak var controller: KeyboardViewController?
 
     @Published var sessionAlive = false
-    @Published var state: FlowShared.State = .idle
+    @Published var state: FlowShared.State = .idle {
+        didSet { if (oldValue == .idle) != (state == .idle) { onHeightChange?(preferredHeight) } }
+    }
     @Published var level: Double = 0
     @Published var style = KeyboardStyle.current
     @Published var canUndo = false
@@ -121,7 +123,7 @@ final class KeyboardModel: ObservableObject {
     var isUppercase: Bool { shift != .off }
 
     /// Completo: barra + 4 filas. Reducido: barra + 2 filas.
-    var preferredHeight: CGFloat { expanded || mode == .symbols ? 282 : 176 }
+    var preferredHeight: CGFloat { expanded || mode == .symbols || state != .idle ? 282 : 176 }
 
     private var timer: Timer?
     private var lastResultID: String?

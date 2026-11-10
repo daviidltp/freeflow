@@ -4,16 +4,19 @@ import CoreText
 
 /// Paleta y tipografías de FreeFlow (las mismas que la app del Mac).
 enum Palette {
-    static let background = dynamic(light: 0xF5F4F0, dark: 0x1A1A1A)
+    static let background = dynamic(light: 0xF4F2F5, dark: 0x1A1A1A)
     static let card = dynamic(light: 0xFFFFFF, dark: 0x202020)
-    static let tertiary = dynamic(light: 0xEEEBE3, dark: 0x2A2A29)
+    static let tertiary = dynamic(light: 0xEAE7EC, dark: 0x2A2A29)
     static let foreground = dynamic(light: 0x1A1A1A, dark: 0xE9E8E1)
     static let muted = dynamic(light: 0x736E62, dark: 0x9D9C98)
-    static let border = dynamic(light: 0xEEEBE3, dark: 0x30302F)
+    static let border = dynamic(light: 0xE4E0E8, dark: 0x30302F)
     static let accent = Color(hex: 0x9B6BB5)
     static let accentSoft = dynamic(light: 0xEBD8FB, dark: 0x3A2C47)
     static let lumen = dynamic(light: 0xFFFFEB, dark: 0x2A2A22)
-    static let teal = Color(hex: 0x2D5B5E)
+    static let teal = dynamic(light: 0x2D5B5E, dark: 0x8FC9BE)
+    static let orange = dynamic(light: 0xE8902C, dark: 0xF2B266)
+    static let statBlue = dynamic(light: 0xE6E8EE, dark: 0x262A2E)
+    static let statRose = dynamic(light: 0xEEE8EA, dark: 0x2E2829)
     static let ink = dynamic(light: 0x1A1A1A, dark: 0xE9E8E1)
     static let inkText = dynamic(light: 0xFFFFFF, dark: 0x1A1A1A)
 
@@ -70,14 +73,15 @@ struct BarsLogo: View {
 }
 
 struct CardStyle: ViewModifier {
+    var radius: CGFloat
     func body(content: Content) -> some View {
         content
-            .background(Palette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(Palette.card, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 
 extension View {
-    func card() -> some View { modifier(CardStyle()) }
+    func card(radius: CGFloat = 22) -> some View { modifier(CardStyle(radius: radius)) }
 }
 
 struct PrimaryButtonStyle: ButtonStyle {
