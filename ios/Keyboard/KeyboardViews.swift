@@ -29,21 +29,6 @@ struct KeyboardRootView: View {
         .padding(.top, 6)
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .overlay(alignment: .bottom) {
-            if let message = model.message {
-                Text(message)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
-                    .transition(.opacity)
-            }
-        }
         .animation(.easeInOut(duration: 0.2), value: model.state)
         .animation(.easeInOut(duration: 0.2), value: model.message)
     }
@@ -68,7 +53,17 @@ private struct TopBar: View {
                         .frame(width: 36, height: 40)
                 }
             }
-            Spacer()
+            if let message = model.message {
+                Text(message)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(KeyColors.text.opacity(0.8))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.85)
+                    .frame(maxWidth: .infinity)
+            } else {
+                Spacer()
+            }
             if model.sessionAlive {
                 StyleMenu(model: model)
                 Button(action: model.startTapped) {
@@ -182,6 +177,15 @@ private struct ListeningPanel: View {
                 }
             }
             .padding(.top, 12)
+            if let message = model.message {
+                Text(message)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(KeyColors.text.opacity(0.8))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 8)
+            }
             Spacer()
             Spacer()
         }
@@ -397,11 +401,10 @@ private struct ShiftKey: View {
         }
         Image(systemName: icon)
             .font(.system(size: 18))
-            .foregroundStyle(model.shift == .off ? KeyColors.text : KeyColors.pillText)
+            .foregroundStyle(KeyColors.text)
             .frame(maxWidth: .infinity)
             .frame(height: 44)
-            .background(model.shift == .off ? KeyColors.special : KeyColors.pill,
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(KeyColors.special, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .shadow(color: .black.opacity(0.25), radius: 0, y: 1)
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { model.shift = .locked }

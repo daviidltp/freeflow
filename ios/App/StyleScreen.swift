@@ -37,6 +37,18 @@ struct StyleScreen: View {
 }
 
 extension KeyboardStyle {
+    /// Color del avatar de cada ejemplo, como en la referencia.
+    var avatarColor: Color {
+        switch self {
+        case .formal: return Color(hex: 0xE3D2F7)
+        case .casual: return Color(hex: 0xF5BDEB)
+        case .veryCasual: return Color(hex: 0x5B2A86)
+        case .excited: return Color(hex: 0x6B37A0)
+        }
+    }
+
+    var avatarIsLight: Bool { self == .formal || self == .casual }
+
     var summary: String {
         switch self {
         case .formal: return "Mayúsculas y puntuación"
@@ -80,9 +92,9 @@ struct StyleCard: View {
             HStack(alignment: .top, spacing: 10) {
                 Text("D")
                     .font(Fonts.sans(12, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(style.avatarIsLight ? Color(hex: 0x4A2A6A) : .white)
                     .frame(width: 24, height: 24)
-                    .background(Palette.accent, in: Circle())
+                    .background(style.avatarColor, in: Circle())
                 Text(style.example).font(Fonts.sans(13))
             }
             .padding(12)

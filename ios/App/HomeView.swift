@@ -106,7 +106,7 @@ struct HomeView: View {
             TabView(selection: $statPage) {
                 statCard(big: "\(totalWords.formatted()) palabras", small: "dictadas hasta ahora", color: Palette.teal, background: Palette.statBlue).tag(0)
                 statCard(big: activeDays == 1 ? "1 día" : "\(activeDays) días", small: "usando FreeFlow", color: Palette.orange, background: Palette.statRose).tag(1)
-                statCard(big: wpm > 0 ? "\(wpm) ppm" : "— ppm", small: "es tu velocidad hablando", color: Palette.teal, background: Palette.statBlue).tag(2)
+                statCard(big: wpm > 0 ? "\(wpm) ppm" : "— ppm", small: "es tu velocidad hablando", color: Palette.teal, background: Palette.statRose).tag(2)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(height: 212)
