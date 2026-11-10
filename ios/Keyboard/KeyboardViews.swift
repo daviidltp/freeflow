@@ -207,8 +207,9 @@ private struct Waveform: View {
                 ForEach(0..<count, id: \.self) { index in
                     let center = abs(Double(index) - Double(count - 1) / 2) / (Double(count - 1) / 2)
                     let shape = 1 - center * 0.55
-                    let wobble = 0.75 + 0.25 * sin(t * 9 + Double(index) * 1.3)
-                    let height = active ? max(6, 56 * level * shape * wobble) : 6
+                    let wobble = 0.6 + 0.4 * sin(t * 7 + Double(index) * 1.3)
+                    // Siempre se mueve un poco al escuchar, y crece con la voz.
+                    let height = active ? max(6, (10 + 46 * level) * shape * wobble) : 6
                     Capsule()
                         .fill(KeyColors.text.opacity(active ? 1 : 0.4))
                         .frame(width: 5, height: height)

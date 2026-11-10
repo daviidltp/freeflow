@@ -214,7 +214,7 @@ final class FlowEngine: ObservableObject {
         let defaults = FlowShared.defaults
         defaults.set(newState.rawValue, forKey: FlowShared.Key.state)
         defaults.set(error, forKey: FlowShared.Key.errorMessage)
-        if newState != .listening { defaults.set(0, forKey: FlowShared.Key.level) }
+        if newState != .listening { FlowShared.writeLevel(0) }
         FlowShared.postDarwin(FlowShared.DarwinName.state)
     }
 
@@ -320,7 +320,7 @@ final class SampleBuffer: @unchecked Sendable {
             lastLevelWrite = now
             let rms = sqrt(chunk.reduce(0) { $0 + $1 * $1 } / Float(chunk.count))
             let level = min(1, max(0, (20 * log10(max(rms, 0.000_01)) + 50) / 40))
-            FlowShared.defaults.set(Double(level), forKey: FlowShared.Key.level)
+            FlowShared.writeLevel(level)
         }
     }
 }

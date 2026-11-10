@@ -40,6 +40,24 @@ enum FlowShared {
         case start, stop, cancel, endSession
     }
 
+    /// Nivel del micrófono (0-1). Va por un archivo del App Group y no por las
+    /// preferencias, que entre procesos a veces llegan tarde o no se refrescan.
+    private static let levelURL = FileManager.default
+        .containerURL(forSecurityApplicationGroupIdentifier: appGroup)?
+        .appendingPathComponent("level.bin")
+
+    static func writeLevel(_ level: Float) {
+        guard let levelURL else { return }
+        var value = level
+        try? Data(bytes: &value, count: MemoryLayout<Float>.size).write(to: levelURL)
+    }
+
+    static func readLevel() -> Double {
+        guard let levelURL, let data = try? Data(contentsOf: levelURL),
+              data.count == MemoryLayout<Float>.size else { return 0 }
+        return Double(data.withUnsafeBytes { $0.load(as: Float.self) })
+    }
+
     /// La sesión está viva si la app ha dado señales en los últimos 3 segundos.
     static var isSessionAlive: Bool {
         let beat = defaults.double(forKey: Key.heartbeat)

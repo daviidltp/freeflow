@@ -10,6 +10,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // El teclado ya tiene su botón de dictar: así iOS quita su micro de abajo.
+        hasDictationKey = true
         model.controller = self
         let root = KeyboardRootView(model: model)
         let host = UIHostingController(rootView: root)
@@ -172,7 +174,7 @@ final class KeyboardModel: ObservableObject {
             flash(error)
             defaults.set(FlowShared.State.idle.rawValue, forKey: FlowShared.Key.state)
         }
-        level = state == .listening ? defaults.double(forKey: FlowShared.Key.level) : 0
+        level = state == .listening ? FlowShared.readLevel() : 0
 
         if let id = defaults.string(forKey: FlowShared.Key.resultID), id != lastResultID {
             lastResultID = id
