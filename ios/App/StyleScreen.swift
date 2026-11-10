@@ -7,10 +7,10 @@ struct StyleScreen: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
-                (Text("Your ").foregroundColor(Palette.foreground) + Text("default style").foregroundColor(Palette.accent))
+                (Text("Tu ").foregroundColor(Palette.foreground) + Text("estilo por defecto").foregroundColor(Palette.accent))
                     .font(Fonts.serif(34))
                     .padding(.top, 20)
-                Text("FreeFlow will use this style for all your dictations. You can change it anytime from the keyboard.")
+                Text("FreeFlow usará este estilo en todos tus dictados. Puedes cambiarlo cuando quieras desde el teclado.")
                     .font(Fonts.sans(15))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Palette.muted)
@@ -39,19 +39,19 @@ struct StyleScreen: View {
 extension KeyboardStyle {
     var summary: String {
         switch self {
-        case .formal: return "Caps + Punctuation"
-        case .casual: return "Caps + Less punctuation"
-        case .veryCasual: return "no caps, no punctuation"
-        case .excited: return "Caps + Punctuation"
+        case .formal: return "Mayúsculas y puntuación"
+        case .casual: return "Mayúsculas y menos puntuación"
+        case .veryCasual: return "sin mayúsculas ni punto final"
+        case .excited: return "Mayúsculas y más exclamaciones"
         }
     }
 
     var example: String {
         switch self {
-        case .formal: return "Hey, are you free for lunch tomorrow? Let's do 12 if that works for you."
-        case .casual: return "Hey, are you free for lunch tomorrow? Let's do 12 if that works for you"
-        case .veryCasual: return "hey are you free for lunch tomorrow? let's do 12 if that works for you"
-        case .excited: return "Hey, are you free for lunch tomorrow? Let's do 12 if that works for you!"
+        case .formal: return "Hola, ¿te viene bien comer mañana? Podemos quedar a las 2 si te va bien."
+        case .casual: return "Hola, te viene bien comer mañana? Podemos quedar a las 2 si te va bien"
+        case .veryCasual: return "hola, te viene bien comer mañana? podemos quedar a las 2 si te va bien"
+        case .excited: return "¡Hola! ¿Te viene bien comer mañana? ¡Podemos quedar a las 2 si te va bien!"
         }
     }
 }
@@ -121,12 +121,12 @@ struct StylePicker: View {
                 .padding(14)
             }
             .background(Palette.background)
-            .navigationTitle("Default Style")
+            .navigationTitle("Estilo por defecto")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { onSave(picked); dismiss() }.disabled(picked == current)
+                    Button("Guardar") { onSave(picked); dismiss() }.disabled(picked == current)
                 }
             }
         }

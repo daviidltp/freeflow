@@ -11,12 +11,17 @@ struct FreeFlowApp: App {
 
     init() {
         Fonts.register()
+        #if DEBUG
+        DemoData.applyIfRequested()
+        #endif
     }
 
     var body: some Scene {
         WindowGroup {
             ZStack {
-                if loggedIn {
+                if DemoData.keyboardPreview {
+                    KeyboardPreviewScreen()
+                } else if loggedIn || DemoData.skipLogin {
                     MainView(onLogOut: { loggedIn = false })
                 } else {
                     GroqLoginView(onLoggedIn: { loggedIn = true })
@@ -67,16 +72,16 @@ struct ReturnHintView: View {
             VStack(spacing: 18) {
                 Spacer()
                 BarsLogo(height: 56).foregroundStyle(Palette.inkText)
-                Text("FreeFlow is listening")
+                Text("FreeFlow te escucha")
                     .font(Fonts.serif(30))
                     .foregroundStyle(Palette.inkText)
-                Text("Tap ◀ in the top-left corner to go back and keep dictating.")
+                Text("Toca ◀ arriba a la izquierda para volver y seguir dictando.")
                     .font(Fonts.sans(16))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Palette.inkText.opacity(0.7))
                     .padding(.horizontal, 40)
                 Spacer()
-                Button("Stay in FreeFlow", action: onDismiss)
+                Button("Quedarme en FreeFlow", action: onDismiss)
                     .font(Fonts.sans(15, weight: .medium))
                     .foregroundStyle(Palette.inkText.opacity(0.7))
                     .padding(.bottom, 30)

@@ -53,7 +53,7 @@ final class FlowEngine: ObservableObject {
                 Task { @MainActor in self?.tick() }
             }
         } catch {
-            lastError = "Couldn't start the microphone: \(error.localizedDescription)"
+            lastError = "No se ha podido encender el micrófono: \(error.localizedDescription)"
             setState(.error, error: lastError)
         }
     }
@@ -148,7 +148,7 @@ final class FlowEngine: ObservableObject {
 
     private func process(samples: [Float]) async {
         guard let apiKey = GroqAccount.apiKey else {
-            setState(.error, error: "Log in to Groq in the FreeFlow app.")
+            setState(.error, error: "Entra con tu cuenta de Groq en la app de FreeFlow.")
             return
         }
         let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(UUID().uuidString).wav")

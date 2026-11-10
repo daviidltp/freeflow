@@ -19,29 +19,29 @@ struct GroqLoginView: View {
                 .padding(.top, 40)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Log in to Groq")
+                    Text("Entra con Groq")
                         .font(Fonts.serif(40))
-                    Text("FreeFlow transcribes and cleans up your voice with your own Groq account. It's free to start.")
+                    Text("FreeFlow transcribe y limpia tu voz con tu propia cuenta de Groq. Empezar es gratis.")
                         .font(Fonts.sans(16))
                         .foregroundStyle(Palette.muted)
                 }
 
                 VStack(alignment: .leading, spacing: 14) {
-                    step(1, "Open the Groq console and sign in.")
+                    step(1, "Abre la consola de Groq e inicia sesión.")
                     Button {
                         openURL(GroqAccount.keysURL)
                     } label: {
-                        Label("Open console.groq.com", systemImage: "arrow.up.right")
+                        Label("Abrir console.groq.com", systemImage: "arrow.up.right")
                     }
                     .buttonStyle(PrimaryButtonStyle(soft: true))
 
-                    step(2, "Tap “Create API Key”, copy it and paste it here.")
+                    step(2, "Toca «Create API Key», cópiala y pégala aquí.")
                     HStack {
                         SecureField("gsk_…", text: $key)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(Fonts.sans(16))
-                        Button("Paste") {
+                        Button("Pegar") {
                             if let text = UIPasteboard.general.string {
                                 key = text.trimmingCharacters(in: .whitespacesAndNewlines)
                             }
@@ -62,13 +62,13 @@ struct GroqLoginView: View {
                 Button {
                     Task { await logIn() }
                 } label: {
-                    if checking { ProgressView().tint(Palette.inkText) } else { Text("Continue") }
+                    if checking { ProgressView().tint(Palette.inkText) } else { Text("Continuar") }
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(key.isEmpty || checking)
                 .opacity(key.isEmpty ? 0.5 : 1)
 
-                Text("Your key stays in this iPhone's keychain. It is only sent to Groq.")
+                Text("Tu clave se guarda en el llavero del iPhone y solo se envía a Groq.")
                     .font(Fonts.sans(13))
                     .foregroundStyle(Palette.muted)
             }
@@ -99,7 +99,7 @@ struct GroqLoginView: View {
             GroqAccount.save(trimmed)
             onLoggedIn()
         } else {
-            error = "Groq didn't accept that key. Check it and try again."
+            error = "Groq no ha aceptado esa clave. Revísala y vuelve a probar."
         }
     }
 }

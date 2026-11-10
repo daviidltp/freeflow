@@ -72,18 +72,18 @@ enum AppSettings {
     }
 
     static let languages: [(code: String, name: String)] = [
-        ("es", "Spanish (Español)"),
-        ("", "Auto-detect"),
-        ("en", "English"),
-        ("ca", "Catalan (Català)"),
-        ("fr", "French (Français)"),
-        ("it", "Italian (Italiano)"),
-        ("pt", "Portuguese (Português)"),
-        ("de", "German (Deutsch)"),
+        ("es", "Español"),
+        ("", "Detectar automáticamente"),
+        ("en", "Inglés"),
+        ("ca", "Catalán"),
+        ("fr", "Francés"),
+        ("it", "Italiano"),
+        ("pt", "Portugués"),
+        ("de", "Alemán"),
     ]
 
     static let disableOptions: [(minutes: Int, label: String)] = [
-        (5, "After 5 minutes"), (15, "After 15 minutes"), (60, "After 1 hour"), (0, "Never"),
+        (5, "A los 5 minutos"), (15, "A los 15 minutos"), (60, "A la hora"), (0, "Nunca"),
     ]
 
     /// Nombre en inglés que espera el prompt de limpieza del Mac.
@@ -154,7 +154,7 @@ final class DictionaryStore: ObservableObject {
     }
 
     @Published private(set) var items: [Item] = []
-    @Published private(set) var syncStatus = "Not synced yet"
+    @Published private(set) var syncStatus = "Aún sin sincronizar"
 
     private var syncing = false
     private var timer: Timer?
@@ -218,12 +218,12 @@ final class DictionaryStore: ObservableObject {
                     .appendingPathComponent(DictionarySync.fileName)
                 switch DictionarySync.sync(defaults: FlowShared.defaults, fileURL: file, createFolderIfMissing: true) {
                 case .synced:
-                    status = "Synced with your Mac · " + Date().formatted(date: .omitted, time: .shortened)
+                    status = "Sincronizado con el Mac · " + Date().formatted(date: .omitted, time: .shortened)
                 case .unavailable:
-                    status = "Couldn't reach iCloud Drive"
+                    status = "No se ha podido conectar con iCloud Drive"
                 }
             } else {
-                status = "Turn on iCloud Drive to sync with your Mac"
+                status = "Activa iCloud Drive para sincronizar con el Mac"
             }
             await MainActor.run {
                 self.syncing = false

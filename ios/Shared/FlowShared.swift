@@ -112,8 +112,8 @@ enum KeyboardStyle: String, CaseIterable {
         switch self {
         case .formal: return "Formal."
         case .casual: return "Casual"
-        case .veryCasual: return "very casual"
-        case .excited: return "Excited!"
+        case .veryCasual: return "muy casual"
+        case .excited: return "¡Entusiasta!"
         }
     }
 

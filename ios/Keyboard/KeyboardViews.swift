@@ -78,7 +78,7 @@ private struct TopBar: View {
             } else {
                 Button(action: model.startTapped) {
                     HStack(spacing: 8) {
-                        Text("Start").font(.system(size: 17, weight: .medium))
+                        Text("Dictar").font(.system(size: 17, weight: .medium))
                         BarsMark().frame(width: 20, height: 18)
                     }
                     .foregroundStyle(KeyColors.pillText)
@@ -171,11 +171,11 @@ private struct ListeningPanel: View {
             Waveform(level: model.level, active: model.state == .listening)
                 .frame(height: 56)
             VStack(spacing: 2) {
-                Text(model.state == .processing ? "Processing" : "Listening")
+                Text(model.state == .processing ? "Procesando" : "Escuchando")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(model.state == .processing ? KeyColors.text.opacity(0.5) : KeyColors.text)
                 if model.state == .listening {
-                    Text("iPhone microphone").font(.system(size: 14)).foregroundStyle(KeyColors.text.opacity(0.85))
+                    Text("Micrófono del iPhone").font(.system(size: 14)).foregroundStyle(KeyColors.text.opacity(0.85))
                 }
             }
             .padding(.top, 12)

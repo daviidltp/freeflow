@@ -176,7 +176,7 @@ final class KeyboardModel: ObservableObject {
 
     func startTapped() {
         guard hasFullAccess else {
-            flash("Turn on Allow Full Access for FreeFlow in Settings")
+            flash("Activa «Permitir acceso completo» para FreeFlow en Ajustes")
             return
         }
         if sessionAlive {
