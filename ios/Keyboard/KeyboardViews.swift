@@ -319,11 +319,9 @@ private struct SymbolRows: View {
                 SpecialKey(label: model.symbolsPage == 0 ? "#+=" : "123", width: 48) {
                     model.symbolsPage = 1 - model.symbolsPage
                 }
-                Spacer(minLength: 6)
                 ForEach(page[2], id: \.self) { key in
-                    CharacterKey(text: key) { model.type(key) }.frame(width: 44)
+                    CharacterKey(text: key) { model.type(key) }
                 }
-                Spacer(minLength: 6)
                 DeleteKey(model: model)
             }
         }
