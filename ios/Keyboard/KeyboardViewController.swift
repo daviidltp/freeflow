@@ -66,11 +66,14 @@ final class KeyboardViewController: UIInputViewController {
         rememberHostApp()
         let selector = NSSelectorFromString("openURL:options:completionHandler:")
         var responder: UIResponder? = self
+        // UIApplication espera un diccionario de opciones; UIScene, un objeto de opciones
+        // propio o nil. Pasarle a UIScene un diccionario cerraba el teclado.
         while let current = responder {
             if current.responds(to: selector), let implementation = current.method(for: selector) {
-                typealias OpenURL = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, AnyObject?) -> Void
+                typealias OpenURL = @convention(c) (AnyObject, Selector, NSURL, AnyObject?, AnyObject?) -> Void
                 let open = unsafeBitCast(implementation, to: OpenURL.self)
-                open(current, selector, url as NSURL, NSDictionary(), nil)
+                let options: AnyObject? = current is UIApplication ? NSDictionary() : nil
+                open(current, selector, url as NSURL, options, nil)
                 return
             }
             responder = current.next
