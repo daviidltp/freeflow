@@ -21,6 +21,10 @@ final class FlowEngine: ObservableObject {
     private var idleDeadline: Date?
     private var lastCommandID: String?
     private var processingTask: Task<Void, Never>?
+    /// Lo que la app publica para el teclado (status.json).
+    private var status = FlowShared.Status()
+    /// Estilo de la última orden del teclado.
+    private var orderStyle: KeyboardStyle?
 
     private init() {
         FlowShared.observeDarwin(FlowShared.DarwinName.command) { [weak self] in
@@ -35,7 +39,7 @@ final class FlowEngine: ObservableObject {
                 try? self.startAudio()
             }
         }
-        lastCommandID = FlowShared.defaults.string(forKey: FlowShared.Key.commandID)
+        lastCommandID = FlowShared.readOrder()?.id
         setState(.idle)
     }
 
@@ -66,7 +70,8 @@ final class FlowEngine: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         capture.stop()
         sessionActive = false
-        FlowShared.defaults.set(0, forKey: FlowShared.Key.heartbeat)
+        status.heartbeat = 0
+        FlowShared.writeStatus(status)
         if state == .listening { setState(.idle) }
     }
 
@@ -87,6 +92,7 @@ final class FlowEngine: ObservableObject {
     }
 
     private func tick() {
+        handleCommand() // por si se perdió algún aviso Darwin
         beat()
         if state == .idle, let idleDeadline, Date() > idleDeadline {
             stopSession()
@@ -94,7 +100,8 @@ final class FlowEngine: ObservableObject {
     }
 
     private func beat() {
-        FlowShared.defaults.set(Date().timeIntervalSince1970, forKey: FlowShared.Key.heartbeat)
+        status.heartbeat = Date().timeIntervalSince1970
+        FlowShared.writeStatus(status)
     }
 
     private func touchIdleDeadline() {
@@ -105,12 +112,10 @@ final class FlowEngine: ObservableObject {
     // MARK: - Órdenes del teclado
 
     private func handleCommand() {
-        let defaults = FlowShared.defaults
-        guard let id = defaults.string(forKey: FlowShared.Key.commandID), id != lastCommandID,
-              let command = FlowShared.Command(rawValue: defaults.string(forKey: FlowShared.Key.command) ?? "")
-        else { return }
-        lastCommandID = id
-        switch command {
+        guard let order = FlowShared.readOrder(), order.id != lastCommandID else { return }
+        lastCommandID = order.id
+        orderStyle = KeyboardStyle(rawValue: order.style)
+        switch order.command {
         case .start: beginDictation()
         case .stop: finishDictation()
         case .cancel: cancelDictation()
@@ -175,7 +180,7 @@ final class FlowEngine: ObservableObject {
             try Task.checkCancellation()
 
             var text = raw
-            let style = WritingStyle(rawValue: KeyboardStyle.current.rawValue) ?? .formal
+            let style = WritingStyle(rawValue: (orderStyle ?? KeyboardStyle.current).rawValue) ?? .formal
             do {
                 let result = try await PostProcessingService(apiKey: apiKey).postProcess(
                     transcript: raw,
@@ -199,8 +204,8 @@ final class FlowEngine: ObservableObject {
 
             guard !text.isEmpty else { setState(.idle); return }
             DictationHistory.add(text: text, seconds: seconds, date: startedAt)
-            shared.set(text, forKey: FlowShared.Key.resultText)
-            shared.set(UUID().uuidString, forKey: FlowShared.Key.resultID)
+            status.resultText = text
+            status.resultID = UUID().uuidString
             setState(.idle)
         } catch is CancellationError {
             return
@@ -211,11 +216,18 @@ final class FlowEngine: ObservableObject {
 
     private func setState(_ newState: FlowShared.State, error: String? = nil) {
         state = newState
-        let defaults = FlowShared.defaults
-        defaults.set(newState.rawValue, forKey: FlowShared.Key.state)
-        defaults.set(error, forKey: FlowShared.Key.errorMessage)
+        status.state = newState
+        status.error = error
+        if sessionActive { status.heartbeat = Date().timeIntervalSince1970 }
         if newState != .listening { FlowShared.writeLevel(0) }
-        FlowShared.postDarwin(FlowShared.DarwinName.state)
+        FlowShared.writeStatus(status)
+        // El error se enseña una vez en el teclado y se vuelve a reposo.
+        if newState == .error {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                if self?.state == .error { self?.setState(.idle) }
+            }
+        }
     }
 
     // MARK: - Volver a la app de antes

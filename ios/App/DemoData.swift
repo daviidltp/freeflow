@@ -11,13 +11,6 @@ enum DemoData {
         false
         #endif
     }
-    static var keyboardPreview: Bool {
-        #if DEBUG
-        arguments.contains("-keyboard")
-        #else
-        false
-        #endif
-    }
 
     static func applyIfRequested() {
         let defaults = FlowShared.defaults
@@ -48,35 +41,3 @@ enum DemoData {
     }
 }
 
-/// Muestra el teclado dentro de la app para poder verlo en el simulador.
-struct KeyboardPreviewScreen: View {
-    @StateObject private var idle = KeyboardModel()
-    @StateObject private var compact = KeyboardModel()
-    @StateObject private var listening = KeyboardModel()
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 18) {
-                frame(idle, height: idle.preferredHeight)
-                frame(compact, height: 176)
-                frame(listening, height: 282)
-            }
-            .padding(.vertical, 20)
-        }
-        .background(Color.black)
-        .preferredColorScheme(.dark)
-        .onAppear {
-            idle.hasFullAccess = true
-            compact.expanded = false
-            listening.state = .listening
-            listening.level = 0.7
-            listening.sessionAlive = true
-        }
-    }
-
-    private func frame(_ model: KeyboardModel, height: CGFloat) -> some View {
-        KeyboardRootView(model: model)
-            .frame(height: height)
-            .background(Color(white: 0.17))
-    }
-}

@@ -1,58 +1,77 @@
+import KeyboardKit
 import SwiftUI
 import UIKit
 
 private enum KeyColors {
-    static let key = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.42, alpha: 1) : .white })
-    static let special = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.27, alpha: 1) : UIColor(red: 0.68, green: 0.70, blue: 0.74, alpha: 1) })
     static let text = Color(UIColor { $0.userInterfaceStyle == .dark ? .white : .black })
-    static let pill = Color(UIColor { $0.userInterfaceStyle == .dark ? .white : .white })
+    static let pill = Color.white
     static let pillText = Color.black
-    static let muted = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.35, alpha: 1) : UIColor(white: 0.8, alpha: 1) })
+    static let special = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.27, alpha: 1) : UIColor(red: 0.68, green: 0.70, blue: 0.74, alpha: 1) })
+    static let panel = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.20, alpha: 1) : .white })
 }
 
-struct KeyboardRootView: View {
-    @ObservedObject var model: KeyboardModel
+/// Teclado de KeyboardKit con la barra de FreeFlow encima. Escuchar, el menú y el
+/// selector de estilo se pintan encima de las teclas, que se ocultan pero siguen
+/// ocupando su sitio para que el teclado no cambie de alto.
+struct FreeFlowKeyboardView: View {
+    let controller: KeyboardInputViewController
+    @ObservedObject var model: FlowKeyboardModel
+
+    private var coversKeys: Bool { model.state != .idle || model.menuOpen }
 
     var body: some View {
-        VStack(spacing: 0) {
-            switch model.state {
-            case .listening, .processing:
+        // El modelo cambia la distribución (completa/reducida): se pide de nuevo.
+        let layout = controller.services.layoutService.keyboardLayout(for: controller.state.keyboardContext)
+        ZStack {
+            KeyboardView(
+                layout: layout,
+                state: controller.state,
+                services: controller.services,
+                buttonContent: { $0.view },
+                buttonView: { $0.view },
+                collapsedView: { $0.view },
+                emojiKeyboard: { $0.view },
+                toolbar: { _ in TopBar(model: model) }
+            )
+            .opacity(coversKeys ? 0 : 1)
+            .allowsHitTesting(!coversKeys && !model.stylePickerOpen)
+            .id(model.showsFullKeyboard)
+
+            if model.state != .idle {
                 ListeningPanel(model: model)
-            case .idle, .error:
-                if model.menuOpen {
-                    MenuPanel(model: model)
-                } else {
-                    VStack(spacing: 0) {
-                        TopBar(model: model)
-                        KeyArea(model: model)
-                    }
-                }
+            } else if model.menuOpen {
+                MenuPanel(model: model)
+            }
+
+            if model.stylePickerOpen {
+                StylePicker(model: model)
             }
         }
-        .padding(.top, 4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(.easeInOut(duration: 0.2), value: model.state)
-        .animation(.easeInOut(duration: 0.2), value: model.message)
+        .animation(.easeInOut(duration: 0.18), value: model.state)
+        .animation(.easeInOut(duration: 0.18), value: model.menuOpen)
+        .animation(.easeInOut(duration: 0.15), value: model.stylePickerOpen)
     }
 }
 
 // MARK: - Barra de arriba
 
 private struct TopBar: View {
-    @ObservedObject var model: KeyboardModel
+    @ObservedObject var model: FlowKeyboardModel
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button { model.menuOpen = true } label: {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 19, weight: .medium))
                     .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
             }
             if model.canUndo {
                 Button(action: model.undo) {
                     Image(systemName: "arrow.uturn.backward")
                         .font(.system(size: 18, weight: .medium))
                         .frame(width: 36, height: 40)
+                        .contentShape(Rectangle())
                 }
             }
             if let message = model.message {
@@ -67,7 +86,7 @@ private struct TopBar: View {
                 Spacer()
             }
             if model.sessionAlive {
-                StyleMenu(model: model)
+                StylePill(model: model)
                 Button(action: model.startTapped) {
                     Image(systemName: "mic.fill")
                         .font(.system(size: 18, weight: .semibold))
@@ -88,34 +107,65 @@ private struct TopBar: View {
                 }
             }
         }
+        .buttonStyle(.plain)
         .foregroundStyle(KeyColors.text)
-        .padding(.horizontal, 6)
-        .frame(height: 48)
+        .padding(.horizontal, 8)
+        .frame(height: 52)
     }
 }
 
-private struct StyleMenu: View {
-    @ObservedObject var model: KeyboardModel
+private struct StylePill: View {
+    @ObservedObject var model: FlowKeyboardModel
     var dimmed = false
 
     var body: some View {
-        Menu {
-            ForEach(KeyboardStyle.allCases, id: \.self) { style in
-                Button {
-                    model.choose(style)
-                } label: {
-                    if style == model.style { Label(style.title, systemImage: "checkmark") } else { Text(style.title) }
-                }
-            }
-        } label: {
+        Button { model.stylePickerOpen = true } label: {
             Text(model.style.title)
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(dimmed ? KeyColors.text.opacity(0.35) : KeyColors.pillText)
                 .padding(.horizontal, 18)
                 .frame(height: 42)
-                .background(dimmed ? KeyColors.muted.opacity(0.5) : KeyColors.pill, in: Capsule())
+                .background(dimmed ? KeyColors.special : KeyColors.pill, in: Capsule())
         }
+        .buttonStyle(.plain)
         .disabled(dimmed)
+    }
+}
+
+/// Lista de estilos dentro del propio teclado. Un toque fuera la cierra.
+private struct StylePicker: View {
+    @ObservedObject var model: FlowKeyboardModel
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.opacity(0.001)
+                .contentShape(Rectangle())
+                .onTapGesture { model.stylePickerOpen = false }
+            VStack(spacing: 0) {
+                ForEach(KeyboardStyle.allCases, id: \.self) { style in
+                    Button { model.choose(style) } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 14, weight: .semibold))
+                                .opacity(style == model.style ? 1 : 0)
+                            Text(style.title).font(.system(size: 17))
+                            Spacer()
+                        }
+                        .foregroundStyle(KeyColors.text)
+                        .padding(.horizontal, 16)
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if style != KeyboardStyle.allCases.last { Divider().padding(.leading, 40) }
+                }
+            }
+            .frame(width: 220)
+            .background(KeyColors.panel, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+            .padding(.top, 54)
+            .padding(.trailing, 58)
+        }
     }
 }
 
@@ -136,7 +186,7 @@ private struct BarsMark: View {
 // MARK: - Escuchando
 
 private struct ListeningPanel: View {
-    @ObservedObject var model: KeyboardModel
+    @ObservedObject var model: FlowKeyboardModel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -149,7 +199,7 @@ private struct ListeningPanel: View {
                         .background(KeyColors.special, in: Circle())
                 }
                 Spacer()
-                StyleMenu(model: model, dimmed: true)
+                StylePill(model: model, dimmed: true)
                 Button(action: model.finishTapped) {
                     Group {
                         if model.state == .processing {
@@ -164,8 +214,9 @@ private struct ListeningPanel: View {
                 }
                 .disabled(model.state == .processing)
             }
-            .padding(.horizontal, 6)
-            .frame(height: 48)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 8)
+            .frame(height: 52)
 
             Spacer()
             Waveform(level: model.level, active: model.state == .listening)
@@ -198,7 +249,6 @@ private struct Waveform: View {
     let level: Double
     let active: Bool
     private let count = 11
-    @State private var phase = 0.0
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: !active)) { context in
@@ -220,29 +270,11 @@ private struct Waveform: View {
     }
 }
 
-// MARK: - Teclas
-
-private struct KeyArea: UIViewRepresentable {
-    @ObservedObject var model: KeyboardModel
-
-    func makeUIView(context: Context) -> KeyGridView {
-        let view = KeyGridView()
-        view.model = model
-        return view
-    }
-
-    func updateUIView(_ view: KeyGridView, context: Context) {
-        view.model = model
-        view.configure(mode: model.mode, symbolsPage: model.symbolsPage, expanded: model.expanded,
-                       shift: model.shift, showsGlobe: model.showsGlobe)
-    }
-}
-
 // MARK: - Menú (como el de Wispr Flow)
 
 private struct MenuPanel: View {
-    @ObservedObject var model: KeyboardModel
-    @State private var page = 0
+    @ObservedObject var model: FlowKeyboardModel
+    @State private var page: Int? = 0
 
     var body: some View {
         let cards = StatCards.items(DictationHistory.stats)
@@ -266,31 +298,41 @@ private struct MenuPanel: View {
                     .frame(height: 42)
                     .background(KeyColors.pill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
+            .buttonStyle(.plain)
             .padding(.horizontal, 8)
             .frame(height: 52)
 
-            TabView(selection: $page) {
-                ForEach(cards.indices, id: \.self) { index in
-                    VStack(spacing: 8) {
-                        Text(cards[index].big)
-                            .font(.custom("EB Garamond", size: 54))
-                            .foregroundStyle(cards[index].orange ? Color(red: 0.95, green: 0.70, blue: 0.40) : Color(red: 0.23, green: 0.62, blue: 0.48))
-                            .minimumScaleFactor(0.6)
-                            .lineLimit(1)
-                        Text(cards[index].small)
-                            .font(.system(size: 16))
-                            .foregroundStyle(KeyColors.text)
+            // Carrusel sin fondo, como en Wispr Flow.
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 0) {
+                    ForEach(cards.indices, id: \.self) { index in
+                        VStack(spacing: 8) {
+                            Text(cards[index].big)
+                                .font(.system(size: 54, weight: .regular, design: .serif))
+                                .foregroundStyle(cards[index].orange
+                                    ? Color(red: 0.95, green: 0.70, blue: 0.40)
+                                    : Color(red: 0.23, green: 0.62, blue: 0.48))
+                                .minimumScaleFactor(0.6)
+                                .lineLimit(1)
+                            Text(cards[index].small)
+                                .font(.system(size: 16))
+                                .foregroundStyle(KeyColors.text)
+                        }
+                        .padding(.horizontal, 16)
+                        .containerRelativeFrame(.horizontal)
+                        .frame(maxHeight: .infinity)
+                        .id(index)
                     }
-                    .padding(.horizontal, 16)
-                    .tag(index)
                 }
+                .scrollTargetLayout()
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $page)
 
             HStack(spacing: 7) {
                 ForEach(cards.indices, id: \.self) { index in
                     Circle()
-                        .fill(index == page ? KeyColors.text : KeyColors.text.opacity(0.3))
+                        .fill(index == (page ?? 0) ? KeyColors.text : KeyColors.text.opacity(0.3))
                         .frame(width: 7, height: 7)
                 }
             }

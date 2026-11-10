@@ -19,9 +19,7 @@ struct FreeFlowApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
-                if DemoData.keyboardPreview {
-                    KeyboardPreviewScreen()
-                } else if loggedIn || DemoData.skipLogin {
+                if loggedIn || DemoData.skipLogin {
                     MainView(onLogOut: { loggedIn = false })
                 } else {
                     GroqLoginView(onLoggedIn: { loggedIn = true })

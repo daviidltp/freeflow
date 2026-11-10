@@ -5,6 +5,10 @@ import Foundation
 /// El teclado de iOS no puede usar el micrófono, así que la app graba en segundo
 /// plano y el teclado le manda órdenes (empezar, terminar, cancelar). La app
 /// responde con su estado, el nivel de audio y el texto final.
+///
+/// Todo va por archivos pequeños del App Group y no por UserDefaults: entre dos
+/// procesos, las preferencias a veces llegan tarde o no se refrescan, y eso hacía
+/// que el teclado creyera que la app estaba apagada.
 enum FlowShared {
     static let appGroup = "group.com.davidlopez.freeflow"
     static let urlScheme = "freeflow"
@@ -14,14 +18,6 @@ enum FlowShared {
     }
 
     enum Key {
-        static let heartbeat = "flow_heartbeat"
-        static let state = "flow_state"
-        static let level = "flow_level"
-        static let command = "flow_command"
-        static let commandID = "flow_command_id"
-        static let resultText = "flow_result_text"
-        static let resultID = "flow_result_id"
-        static let errorMessage = "flow_error"
         static let style = "flow_style"
         static let hostBundleID = "flow_host_bundle_id"
         static let haptics = "flow_keyboard_haptics"
@@ -32,48 +28,85 @@ enum FlowShared {
         static let state = "com.davidlopez.freeflow.state"
     }
 
-    enum State: String {
+    enum State: String, Codable {
         case idle, listening, processing, error
     }
 
-    enum Command: String {
+    enum Command: String, Codable {
         case start, stop, cancel, endSession
     }
 
-    /// Nivel del micrófono (0-1). Va por un archivo del App Group y no por las
-    /// preferencias, que entre procesos a veces llegan tarde o no se refrescan.
-    private static let levelURL = FileManager.default
-        .containerURL(forSecurityApplicationGroupIdentifier: appGroup)?
-        .appendingPathComponent("level.bin")
+    // MARK: - Archivos
+
+    private static let folder = FileManager.default
+        .containerURL(forSecurityApplicationGroupIdentifier: appGroup)
+
+    private static func url(_ name: String) -> URL? {
+        folder?.appendingPathComponent(name)
+    }
+
+    private static func write<T: Encodable>(_ value: T, to name: String) {
+        guard let url = url(name), let data = try? JSONEncoder().encode(value) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    private static func read<T: Decodable>(_ type: T.Type, from name: String) -> T? {
+        guard let url = url(name), let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    // MARK: - Estado de la app (lo escribe la app, lo lee el teclado)
+
+    struct Status: Codable {
+        var heartbeat: Double = 0
+        var state: State = .idle
+        var error: String?
+        var resultID: String?
+        var resultText: String?
+
+        /// La sesión está viva si la app ha dado señales en los últimos 3 segundos.
+        var isSessionAlive: Bool {
+            heartbeat > 0 && Date().timeIntervalSince1970 - heartbeat < 3
+        }
+    }
+
+    static func readStatus() -> Status { read(Status.self, from: "status.json") ?? Status() }
+    static func writeStatus(_ status: Status) {
+        write(status, to: "status.json")
+        postDarwin(DarwinName.state)
+    }
+
+    // MARK: - Órdenes del teclado (las escribe el teclado, las lee la app)
+
+    struct Order: Codable {
+        var id: String
+        var command: Command
+        /// Estilo elegido en el teclado, para que la app no lo lea de las preferencias.
+        var style: String
+    }
+
+    static func send(_ command: Command) {
+        write(Order(id: UUID().uuidString, command: command, style: KeyboardStyle.current.rawValue), to: "order.json")
+        postDarwin(DarwinName.command)
+    }
+
+    static func readOrder() -> Order? { read(Order.self, from: "order.json") }
+
+    // MARK: - Nivel del micrófono
 
     static func writeLevel(_ level: Float) {
-        guard let levelURL else { return }
+        guard let url = url("level.bin") else { return }
         var value = level
-        try? Data(bytes: &value, count: MemoryLayout<Float>.size).write(to: levelURL)
+        try? Data(bytes: &value, count: MemoryLayout<Float>.size).write(to: url)
     }
 
     static func readLevel() -> Double {
-        guard let levelURL, let data = try? Data(contentsOf: levelURL),
+        guard let url = url("level.bin"), let data = try? Data(contentsOf: url),
               data.count == MemoryLayout<Float>.size else { return 0 }
         return Double(data.withUnsafeBytes { $0.load(as: Float.self) })
     }
 
-    /// La sesión está viva si la app ha dado señales en los últimos 3 segundos.
-    static var isSessionAlive: Bool {
-        let beat = defaults.double(forKey: Key.heartbeat)
-        return beat > 0 && Date().timeIntervalSince1970 - beat < 3
-    }
-
-    static var state: State {
-        State(rawValue: defaults.string(forKey: Key.state) ?? "") ?? .idle
-    }
-
-    static func send(_ command: Command) {
-        let defaults = defaults
-        defaults.set(command.rawValue, forKey: Key.command)
-        defaults.set(UUID().uuidString, forKey: Key.commandID)
-        postDarwin(DarwinName.command)
-    }
+    // MARK: - Avisos Darwin
 
     static func postDarwin(_ name: String) {
         CFNotificationCenterPostNotification(

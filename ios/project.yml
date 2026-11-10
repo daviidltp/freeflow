@@ -4,6 +4,10 @@ options:
   deploymentTarget:
     iOS: "18.0"
   createIntermediateGroups: true
+packages:
+  KeyboardKit:
+    url: https://github.com/KeyboardKit/KeyboardKit
+    exactVersion: 9.9.2
 settings:
   base:
     DEVELOPMENT_TEAM: T5TC78YWL2
@@ -19,9 +23,6 @@ targets:
     sources:
       - path: App
       - path: Shared
-      - path: Keyboard/KeyboardViews.swift
-      - path: Keyboard/KeyboardViewController.swift
-      - path: Keyboard/KeyGridView.swift
       - path: ../Sources/DictionarySync.swift
       - path: ../Sources/PostProcessingService.swift
       - path: ../Sources/TranscriptionService.swift
@@ -57,3 +58,5 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.davidlopez.freeflow.keyboard
         INFOPLIST_FILE: Keyboard/Info.plist
         CODE_SIGN_ENTITLEMENTS: Keyboard/Keyboard.entitlements
+    dependencies:
+      - package: KeyboardKit
