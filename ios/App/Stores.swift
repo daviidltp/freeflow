@@ -212,7 +212,7 @@ final class DictionaryStore: ObservableObject {
         syncing = true
         Task.detached(priority: .utility) {
             let container = FileManager.default.url(forUbiquityContainerIdentifier: DictionarySync.containerIdentifier)
-            var status: String
+            let status: String
             if let container {
                 let file = container.appendingPathComponent("Documents", isDirectory: true)
                     .appendingPathComponent(DictionarySync.fileName)
