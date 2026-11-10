@@ -26,10 +26,13 @@ final class KeyboardViewController: UIInputViewController {
         host.didMove(toParent: self)
         self.host = host
 
-        let height = view.heightAnchor.constraint(equalToConstant: 268)
+        let height = view.heightAnchor.constraint(equalToConstant: model.preferredHeight)
         height.priority = .defaultHigh
         height.isActive = true
         heightConstraint = height
+        model.onHeightChange = { [weak self] value in
+            self?.heightConstraint?.constant = value
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -40,6 +43,7 @@ final class KeyboardViewController: UIInputViewController {
             FlowShared.defaults.set(true, forKey: "keyboard_full_access_seen")
         }
         model.startPolling()
+        model.updateAutoShift()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -50,6 +54,7 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         model.refreshUndo()
+        model.updateAutoShift()
     }
 
     // MARK: - Abrir la app
@@ -99,6 +104,24 @@ final class KeyboardModel: ObservableObject {
     @Published var showsGlobe = false
     @Published var hasFullAccess = false
     @Published var symbolsPage = 0
+    @Published var mode: Mode = .letters { didSet { onHeightChange?(preferredHeight) } }
+    @Published var shift: Shift = .off
+    @Published var accentVariants: [String]?
+    @Published var expanded = FlowShared.defaults.object(forKey: "keyboard_expanded") as? Bool ?? true
+    var onHeightChange: ((CGFloat) -> Void)?
+
+    enum Mode { case letters, symbols }
+    enum Shift { case off, once, locked }
+
+    static let accents: [String: [String]] = [
+        "a": ["á", "à", "ä", "â"], "e": ["é", "è", "ë", "ê"], "i": ["í", "ì", "ï", "î"],
+        "o": ["ó", "ò", "ö", "ô"], "u": ["ú", "ü", "ù", "û"], "n": ["ñ"], "c": ["ç"],
+    ]
+
+    var isUppercase: Bool { shift != .off }
+
+    /// Completo: barra + 4 filas. Reducido: barra + 2 filas.
+    var preferredHeight: CGFloat { expanded || mode == .symbols ? 282 : 176 }
 
     private var timer: Timer?
     private var lastResultID: String?
@@ -228,14 +251,59 @@ final class KeyboardModel: ObservableObject {
         proxy?.insertText(text)
     }
 
+    func typeLetter(_ text: String) {
+        type(text)
+        if shift == .once { shift = .off }
+    }
+
+    /// Doble espacio pone punto, como el teclado de Apple.
+    func space() {
+        tick()
+        guard let proxy else { return }
+        if let before = proxy.documentContextBeforeInput, before.hasSuffix(" "),
+           let previous = before.dropLast().last, previous.isLetter || previous.isNumber {
+            proxy.deleteBackward()
+            proxy.insertText(". ")
+        } else {
+            proxy.insertText(" ")
+        }
+        updateAutoShift()
+    }
+
+    func toggleShift() {
+        shift = shift == .off ? .once : .off
+    }
+
+    func toggleExpanded() {
+        expanded.toggle()
+        FlowShared.defaults.set(expanded, forKey: "keyboard_expanded")
+        onHeightChange?(preferredHeight)
+    }
+
+    /// Mayúscula automática al empezar frase, si el campo la quiere.
+    func updateAutoShift() {
+        guard shift != .locked, let proxy else { return }
+        guard proxy.autocapitalizationType != UITextAutocapitalizationType.none else {
+            if shift == .once { shift = .off }
+            return
+        }
+        let before = proxy.documentContextBeforeInput ?? ""
+        let trimmed = before.trimmingCharacters(in: .whitespaces)
+        let startOfSentence = trimmed.isEmpty || before.hasSuffix("\n")
+            || ((trimmed.last.map { ".!?".contains($0) } ?? false) && before.last == " ")
+        shift = startOfSentence ? .once : .off
+    }
+
     func deleteBackward() {
         tick()
         proxy?.deleteBackward()
+        updateAutoShift()
     }
 
     func returnKey() {
         tick()
         proxy?.insertText("\n")
+        updateAutoShift()
     }
 
     func nextKeyboard() {
