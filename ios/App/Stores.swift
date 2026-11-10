@@ -93,52 +93,6 @@ enum AppSettings {
     }
 }
 
-// MARK: - Historial
-
-struct DictationRecord: Codable, Identifiable, Equatable {
-    var id = UUID()
-    var date: Date
-    var text: String
-    var seconds: Double
-
-    var words: Int { text.split(whereSeparator: \.isWhitespace).count }
-}
-
-/// Últimos dictados, guardados solo en el iPhone.
-enum DictationHistory {
-    private static let key = "dictation_history"
-    private static let limit = 300
-
-    static var all: [DictationRecord] {
-        guard let data = FlowShared.defaults.data(forKey: key),
-              let list = try? JSONDecoder().decode([DictationRecord].self, from: data)
-        else { return [] }
-        return list
-    }
-
-    static func add(text: String, seconds: Double, date: Date) {
-        var list = all
-        list.insert(DictationRecord(date: date, text: text, seconds: seconds), at: 0)
-        if list.count > limit { list.removeLast(list.count - limit) }
-        if let data = try? JSONEncoder().encode(list) {
-            FlowShared.defaults.set(data, forKey: key)
-        }
-        NotificationCenter.default.post(name: .dictationHistoryChanged, object: nil)
-    }
-
-    static func delete(_ id: UUID) {
-        let list = all.filter { $0.id != id }
-        if let data = try? JSONEncoder().encode(list) {
-            FlowShared.defaults.set(data, forKey: key)
-        }
-        NotificationCenter.default.post(name: .dictationHistoryChanged, object: nil)
-    }
-}
-
-extension Notification.Name {
-    static let dictationHistoryChanged = Notification.Name("dictationHistoryChanged")
-}
-
 // MARK: - Diccionario
 
 /// El diccionario del iPhone. Usa los mismos textos que el Mac (`custom_vocabulary`

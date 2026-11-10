@@ -114,6 +114,7 @@ final class FlowEngine: ObservableObject {
         case .start: beginDictation()
         case .stop: finishDictation()
         case .cancel: cancelDictation()
+        case .endSession: stopSession()
         }
     }
 
@@ -122,6 +123,7 @@ final class FlowEngine: ObservableObject {
         guard sessionActive else { return }
         processingTask?.cancel()
         touchIdleDeadline()
+        DictationSound.play(.start)
         capture.start()
         setState(.listening)
     }
@@ -136,6 +138,7 @@ final class FlowEngine: ObservableObject {
     func finishDictation() {
         guard state == .listening else { return }
         let samples = capture.stop()
+        DictationSound.play(.stop)
         touchIdleDeadline()
         guard samples.count > 16_000 / 4 else { setState(.idle); return }
         setState(.processing)
@@ -232,6 +235,28 @@ final class FlowEngine: ObservableObject {
         guard workspace.responds(to: openSelector) else { return false }
         workspace.perform(openSelector, with: bundleID)
         return true
+    }
+}
+
+/// Los mismos sonidos de empezar y terminar que FreeFlow en el Mac.
+@MainActor
+enum DictationSound {
+    enum Kind: String {
+        case start = "dictation-start"
+        case stop = "dictation-stop"
+    }
+
+    private static var players: [Kind: AVAudioPlayer] = [:]
+
+    static func play(_ kind: Kind) {
+        if players[kind] == nil,
+           let url = Bundle.main.url(forResource: kind.rawValue, withExtension: "wav", subdirectory: "Sounds") {
+            players[kind] = try? AVAudioPlayer(contentsOf: url)
+            players[kind]?.volume = 0.6
+            players[kind]?.prepareToPlay()
+        }
+        players[kind]?.currentTime = 0
+        players[kind]?.play()
     }
 }
 

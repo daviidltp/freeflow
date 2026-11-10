@@ -47,12 +47,13 @@ struct FreeFlowApp: App {
 
     /// freeflow://start la abre el teclado al pulsar Start sin sesión activa.
     private func handle(_ url: URL) {
-        guard url.scheme == FlowShared.urlScheme, url.host == "start" else { return }
+        guard url.scheme == FlowShared.urlScheme, url.host == "start" || url.host == "session" else { return }
+        let dictate = url.host == "start"
         guard GroqAccount.isLoggedIn else { return }
         AVAudioApplication.requestRecordPermission { granted in
             Task { @MainActor in
                 guard granted else { return }
-                FlowEngine.shared.beginDictation()
+                if dictate { FlowEngine.shared.beginDictation() } else { FlowEngine.shared.startSession() }
                 guard FlowEngine.shared.sessionActive else { return }
                 if !FlowEngine.shared.returnToHostApp() {
                     withAnimation { showReturnHint = true }

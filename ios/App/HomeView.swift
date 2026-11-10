@@ -8,16 +8,6 @@ struct HomeView: View {
     @State private var statPage = 0
     @State private var copiedID: UUID?
 
-    private var totalWords: Int { history.reduce(0) { $0 + $1.words } }
-    private var wpm: Int {
-        let seconds = history.reduce(0) { $0 + $1.seconds }
-        guard seconds > 20 else { return 0 }
-        return Int(Double(totalWords) / (seconds / 60))
-    }
-    private var activeDays: Int {
-        Set(history.map { Calendar.current.startOfDay(for: $0.date) }).count
-    }
-
     private var days: [(day: Date, items: [DictationRecord])] {
         let groups = Dictionary(grouping: history) { Calendar.current.startOfDay(for: $0.date) }
         return groups.keys.sorted(by: >).map { ($0, groups[$0]!.sorted { $0.date > $1.date }) }
@@ -104,9 +94,13 @@ struct HomeView: View {
     private var stats: some View {
         VStack(spacing: 12) {
             TabView(selection: $statPage) {
-                statCard(big: "\(totalWords.formatted()) palabras", small: "dictadas hasta ahora", color: Palette.teal, background: Palette.statBlue).tag(0)
-                statCard(big: activeDays == 1 ? "1 día" : "\(activeDays) días", small: "usando FreeFlow", color: Palette.orange, background: Palette.statRose).tag(1)
-                statCard(big: wpm > 0 ? "\(wpm) ppm" : "— ppm", small: "es tu velocidad hablando", color: Palette.teal, background: Palette.statRose).tag(2)
+                let cards = StatCards.items(DictationHistory.stats)
+                ForEach(cards.indices, id: \.self) { index in
+                    statCard(big: cards[index].big, small: cards[index].small,
+                             color: cards[index].orange ? Palette.orange : Palette.teal,
+                             background: index == 0 ? Palette.statBlue : Palette.statRose)
+                        .tag(index)
+                }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(height: 212)

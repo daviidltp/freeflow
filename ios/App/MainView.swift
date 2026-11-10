@@ -85,7 +85,12 @@ struct MainView: View {
                         }
                     }
                     if title == nil {
-                        ToolbarItem(placement: .topBarTrailing) { sessionToggle }
+                        if #available(iOS 26.0, *) {
+                            ToolbarItem(placement: .topBarTrailing) { sessionToggle }
+                                .sharedBackgroundVisibility(.hidden)
+                        } else {
+                            ToolbarItem(placement: .topBarTrailing) { sessionToggle }
+                        }
                     }
                 }
                 .toolbarBackground(Palette.background, for: .navigationBar)
@@ -107,7 +112,9 @@ struct MainView: View {
             }
         ))
         .labelsHidden()
+        .toggleStyle(.switch)
         .tint(Palette.teal)
+        .fixedSize()
     }
 }
 

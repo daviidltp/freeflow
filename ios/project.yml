@@ -21,6 +21,7 @@ targets:
       - path: Shared
       - path: Keyboard/KeyboardViews.swift
       - path: Keyboard/KeyboardViewController.swift
+      - path: Keyboard/KeyGridView.swift
       - path: ../Sources/DictionarySync.swift
       - path: ../Sources/PostProcessingService.swift
       - path: ../Sources/TranscriptionService.swift

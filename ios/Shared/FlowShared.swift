@@ -37,7 +37,7 @@ enum FlowShared {
     }
 
     enum Command: String {
-        case start, stop, cancel
+        case start, stop, cancel, endSession
     }
 
     /// La sesión está viva si la app ha dado señales en los últimos 3 segundos.

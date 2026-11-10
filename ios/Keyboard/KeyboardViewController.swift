@@ -66,18 +66,18 @@ final class KeyboardViewController: UIInputViewController {
         rememberHostApp()
         let selector = NSSelectorFromString("openURL:options:completionHandler:")
         var responder: UIResponder? = self
-        // UIApplication espera un diccionario de opciones; UIScene, un objeto de opciones
-        // propio o nil. Pasarle a UIScene un diccionario cerraba el teclado.
+        // Solo UIApplication abre otras apps desde un teclado; UIScene no lo hace.
         while let current = responder {
-            if current.responds(to: selector), let implementation = current.method(for: selector) {
-                typealias OpenURL = @convention(c) (AnyObject, Selector, NSURL, AnyObject?, AnyObject?) -> Void
+            if current is UIApplication, current.responds(to: selector),
+               let implementation = current.method(for: selector) {
+                typealias OpenURL = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, AnyObject?) -> Void
                 let open = unsafeBitCast(implementation, to: OpenURL.self)
-                let options: AnyObject? = current is UIApplication ? NSDictionary() : nil
-                open(current, selector, url as NSURL, options, nil)
+                open(current, selector, url as NSURL, NSDictionary(), nil)
                 return
             }
             responder = current.next
         }
+        model.flashMessage("No se ha podido abrir FreeFlow. Ábrela tú una vez y vuelve.")
     }
 
     /// Apunta en qué app se está escribiendo para que FreeFlow pueda volver a ella.
@@ -109,6 +109,7 @@ final class KeyboardModel: ObservableObject {
     @Published var showsGlobe = false
     @Published var hasFullAccess = false
     @Published var symbolsPage = 0
+    @Published var menuOpen = false { didSet { onHeightChange?(preferredHeight) } }
     @Published var mode: Mode = .letters { didSet { onHeightChange?(preferredHeight) } }
     @Published var shift: Shift = .off
     @Published var accentVariants: [String]?
@@ -126,7 +127,11 @@ final class KeyboardModel: ObservableObject {
     var isUppercase: Bool { shift != .off }
 
     /// Completo: barra + 4 filas. Reducido: barra + 2 filas.
-    var preferredHeight: CGFloat { expanded || mode == .symbols || state != .idle ? 282 : 176 }
+    /// Barra de arriba (52) + teclas. Completo: 4 filas; reducido: 2.
+    var preferredHeight: CGFloat {
+        let full = 52 + KeyGridView.height(rows: 4)
+        return expanded || mode == .symbols || state != .idle || menuOpen ? full : 52 + KeyGridView.height(rows: 2)
+    }
 
     private var timer: Timer?
     private var lastResultID: String?
@@ -204,7 +209,23 @@ final class KeyboardModel: ObservableObject {
     }
 
     func openApp() {
+        menuOpen = false
         controller?.openContainingApp(path: "home")
+    }
+
+    /// El interruptor del menú: encender necesita abrir la app (iOS no deja encender
+    /// el micrófono desde segundo plano); apagar se hace desde aquí.
+    func setSession(_ on: Bool) {
+        if on {
+            guard hasFullAccess else {
+                flash("Activa «Permitir acceso completo» para FreeFlow en Ajustes")
+                return
+            }
+            controller?.openContainingApp(path: "session")
+        } else {
+            FlowShared.send(.endSession)
+            sessionAlive = false
+        }
     }
 
     func choose(_ newStyle: KeyboardStyle) {
@@ -239,6 +260,8 @@ final class KeyboardModel: ObservableObject {
         guard let lastInserted else { canUndo = false; return }
         canUndo = proxy?.documentContextBeforeInput?.hasSuffix(lastInserted) == true
     }
+
+    func flashMessage(_ text: String) { flash(text) }
 
     private func flash(_ text: String) {
         message = text
@@ -315,7 +338,7 @@ final class KeyboardModel: ObservableObject {
         controller?.advanceToNextInputMode()
     }
 
-    private func tick() {
+    func tick() {
         guard hasFullAccess, FlowShared.defaults.bool(forKey: FlowShared.Key.haptics) else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
