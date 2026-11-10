@@ -11,6 +11,7 @@ struct FreeFlowTests {
         RecordingTimerPreferenceTests.run()
         DictationStatsTests.run()
         WritingStyleTests.run()
+        DictionarySyncTests.run()
         OriginalFieldInsertionPreferenceTests.run()
         ShortcutCoreTests.run()
         SemanticVersionTests.run()

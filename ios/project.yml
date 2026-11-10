@@ -1,0 +1,56 @@
+name: FreeFlowiOS
+options:
+  bundleIdPrefix: com.davidlopez
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    DEVELOPMENT_TEAM: T5TC78YWL2
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  FreeFlow:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Shared
+      - path: ../Sources/DictionarySync.swift
+      - path: ../Sources/PostProcessingService.swift
+      - path: ../Sources/TranscriptionService.swift
+      - path: ../Sources/WritingStyle.swift
+      - path: ../Sources/VocabularyReplacements.swift
+      - path: ../Sources/ModelConfiguration.swift
+      - path: ../Sources/LLMCooldownManager.swift
+      - path: ../Sources/ContextInferenceFailure.swift
+      - path: ../Sources/TranscriptTextCore.swift
+      - path: ../Sources/LLMAPITransport.swift
+      - path: ../Sources/TemperatureCapabilityCache.swift
+      - path: ../Sources/GroqUsage.swift
+      - path: ../Resources/Fonts
+        type: folder
+      - path: ../Resources/Sounds
+        type: folder
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.davidlopez.freeflow
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/FreeFlow.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - target: FreeFlowKeyboard
+  FreeFlowKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Keyboard
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.davidlopez.freeflow.keyboard
+        INFOPLIST_FILE: Keyboard/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Keyboard/Keyboard.entitlements

@@ -1,0 +1,577 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		01C93EC1F692323F294A09D0 /* ContextInferenceFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 033001BD7828B69CB90B372F /* ContextInferenceFailure.swift */; };
+		0A202D6E48734BD0371EFED1 /* FlowShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95B2F92868F82009450CA512 /* FlowShared.swift */; };
+		0FAA2800D461BBF41D25C8BC /* ModelConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F296964A1DCCB6F566FB0F65 /* ModelConfiguration.swift */; };
+		13D1FB513C59ED7E71C79774 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1164BCBA82D8FB54832FA9E9 /* Theme.swift */; };
+		340C4A4666A5F85E52005C95 /* VocabularyReplacements.swift in Sources */ = {isa = PBXBuildFile; fileRef = D39A82DD041F611F18D1713C /* VocabularyReplacements.swift */; };
+		3CDE777275EF77C015F91995 /* StyleScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6A30184BD4ED655AA43C988 /* StyleScreen.swift */; };
+		3D7C82C4CF1B51CB3E36273C /* TemperatureCapabilityCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B6E06D19635FA74E9E8F2FA /* TemperatureCapabilityCache.swift */; };
+		3F16CDECFDC1496C5DF4CF51 /* DictionaryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA2FEAAFE0D104558D4D44E5 /* DictionaryScreen.swift */; };
+		45647D04EE416A96B4EF979D /* SettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 486FADB67F4646FBC2FF5172 /* SettingsScreen.swift */; };
+		47B13DCDFEB820F2219A4F3D /* DictionarySync.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD3A08433BEAA9BF6E61DE75 /* DictionarySync.swift */; };
+		4B9044E8947A2FD38B1A5F5A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5A571B6B95B56FA5EE2361A8 /* Assets.xcassets */; };
+		4F323199060F490679487608 /* TranscriptTextCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AA2DE0437FC2FC8B8C2338A /* TranscriptTextCore.swift */; };
+		51041501BAE4A19A6D8F07C3 /* Stores.swift in Sources */ = {isa = PBXBuildFile; fileRef = 623385581A1C46C74A8BEC96 /* Stores.swift */; };
+		5ECAEC99B332F403FD3F4D36 /* MacShims.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB35DC547F6E8F4056D00F24 /* MacShims.swift */; };
+		61D6E61F0506A8039F1274FC /* Sounds in Resources */ = {isa = PBXBuildFile; fileRef = 9A69423D61C7A34919D01AF7 /* Sounds */; };
+		67B05A55DF7EE3C10325C3DF /* FreeFlowKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = ADE544FC1DC58DBB62B9ED86 /* FreeFlowKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		699B3BD5F08B190924022E49 /* GroqUsage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9C91DA155FB1172C6D991A3 /* GroqUsage.swift */; };
+		72C612E1520C31E152DB904E /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71BAF3325571BAC9841D4A13 /* HomeView.swift */; };
+		815A938723CFD8969539FE60 /* LLMCooldownManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09418B28B7E0C61C2F4DBF9D /* LLMCooldownManager.swift */; };
+		85E2AD6CF0313A1AF4A4FBE7 /* LLMAPITransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21DFFB74EDFF513B37C99A55 /* LLMAPITransport.swift */; };
+		88946AADED2C9572E4F1573B /* GroqLoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F99D71E827464FF1C06AF35A /* GroqLoginView.swift */; };
+		8A1F2DBC46F1A63D9EBA116A /* TranscriptionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4091DB3FB4A90286CE7DB265 /* TranscriptionService.swift */; };
+		9F623137CD0F686A330E3B67 /* KeyboardViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65055E648A0DD8E24E623328 /* KeyboardViews.swift */; };
+		A107327E7F9BF2F7AE3EACD8 /* WritingStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0049A1C868449DA5D4C7D02B /* WritingStyle.swift */; };
+		A358D2E36A51B95EDCFA2A7E /* FlowShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95B2F92868F82009450CA512 /* FlowShared.swift */; };
+		A92A8D9F8025BB62487D17CB /* PostProcessingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB098ACDAEDF3F09556B798D /* PostProcessingService.swift */; };
+		BFBF95E572BD9FC0303F5541 /* MainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F36AC39F16FA74300F269AA8 /* MainView.swift */; };
+		C10971ACBCF78969990153A8 /* Fonts in Resources */ = {isa = PBXBuildFile; fileRef = EE6C75F570F12FB5AAA3074E /* Fonts */; };
+		C3D3CDD066ADA9E9E654EDCA /* FreeFlowApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36895786E3C849485B60337D /* FreeFlowApp.swift */; };
+		C412E2263AD6AFC6CBF35D89 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F45B0CCF0AC7A8AAFBC34B6F /* KeyboardViewController.swift */; };
+		DD67B9D4FD00D348D2BB32D9 /* FlowEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 230EAF585BAE9A922E4D894A /* FlowEngine.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		EFD124743106D38A5F1E4F13 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 200ECFE6A5A17EB11B935328 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B4A6CD284D14A2D2BE1C5530;
+			remoteInfo = FreeFlowKeyboard;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		8C78BCE86FB6F21A0E2D3FA2 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				67B05A55DF7EE3C10325C3DF /* FreeFlowKeyboard.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		0049A1C868449DA5D4C7D02B /* WritingStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WritingStyle.swift; sourceTree = "<group>"; };
+		033001BD7828B69CB90B372F /* ContextInferenceFailure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextInferenceFailure.swift; sourceTree = "<group>"; };
+		09418B28B7E0C61C2F4DBF9D /* LLMCooldownManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMCooldownManager.swift; sourceTree = "<group>"; };
+		1164BCBA82D8FB54832FA9E9 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		21DFFB74EDFF513B37C99A55 /* LLMAPITransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMAPITransport.swift; sourceTree = "<group>"; };
+		230EAF585BAE9A922E4D894A /* FlowEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowEngine.swift; sourceTree = "<group>"; };
+		2AA2DE0437FC2FC8B8C2338A /* TranscriptTextCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptTextCore.swift; sourceTree = "<group>"; };
+		36895786E3C849485B60337D /* FreeFlowApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FreeFlowApp.swift; sourceTree = "<group>"; };
+		4091DB3FB4A90286CE7DB265 /* TranscriptionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptionService.swift; sourceTree = "<group>"; };
+		486FADB67F4646FBC2FF5172 /* SettingsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsScreen.swift; sourceTree = "<group>"; };
+		5A571B6B95B56FA5EE2361A8 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		5B6E06D19635FA74E9E8F2FA /* TemperatureCapabilityCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemperatureCapabilityCache.swift; sourceTree = "<group>"; };
+		5D51BFCC8EFE92C6B25E54A7 /* FreeFlow.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = FreeFlow.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		623385581A1C46C74A8BEC96 /* Stores.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Stores.swift; sourceTree = "<group>"; };
+		65055E648A0DD8E24E623328 /* KeyboardViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViews.swift; sourceTree = "<group>"; };
+		71BAF3325571BAC9841D4A13 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		95B2F92868F82009450CA512 /* FlowShared.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowShared.swift; sourceTree = "<group>"; };
+		9A69423D61C7A34919D01AF7 /* Sounds */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Sounds; path = ../Resources/Sounds; sourceTree = SOURCE_ROOT; };
+		A6A30184BD4ED655AA43C988 /* StyleScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StyleScreen.swift; sourceTree = "<group>"; };
+		AD3A08433BEAA9BF6E61DE75 /* DictionarySync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictionarySync.swift; sourceTree = "<group>"; };
+		ADE544FC1DC58DBB62B9ED86 /* FreeFlowKeyboard.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = FreeFlowKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB098ACDAEDF3F09556B798D /* PostProcessingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostProcessingService.swift; sourceTree = "<group>"; };
+		D39A82DD041F611F18D1713C /* VocabularyReplacements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocabularyReplacements.swift; sourceTree = "<group>"; };
+		D5D88CB1121FD3D1CBD1792B /* Keyboard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Keyboard.entitlements; sourceTree = "<group>"; };
+		DAA9E9BBBBD27FD53EE922B5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		E2750BF1B603F1BC90262878 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		EA2FEAAFE0D104558D4D44E5 /* DictionaryScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictionaryScreen.swift; sourceTree = "<group>"; };
+		EE6C75F570F12FB5AAA3074E /* Fonts */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Fonts; path = ../Resources/Fonts; sourceTree = SOURCE_ROOT; };
+		F296964A1DCCB6F566FB0F65 /* ModelConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelConfiguration.swift; sourceTree = "<group>"; };
+		F36AC39F16FA74300F269AA8 /* MainView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainView.swift; sourceTree = "<group>"; };
+		F45B0CCF0AC7A8AAFBC34B6F /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
+		F99D71E827464FF1C06AF35A /* GroqLoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroqLoginView.swift; sourceTree = "<group>"; };
+		F9C91DA155FB1172C6D991A3 /* GroqUsage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroqUsage.swift; sourceTree = "<group>"; };
+		FB35DC547F6E8F4056D00F24 /* MacShims.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacShims.swift; sourceTree = "<group>"; };
+		FC6137C1CAA7FB0C79E938E9 /* FreeFlow.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = FreeFlow.entitlements; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		048C25CC2769E92B9DDFDF33 = {
+			isa = PBXGroup;
+			children = (
+				24549CBA3277FACB92BB1222 /* App */,
+				D23ABE616808EE71138B6336 /* FreeFlow */,
+				EB25735653D92A081C0E89B3 /* Keyboard */,
+				4B1D7BB8979CD9F9A70DBE43 /* Shared */,
+				06D8C567A40A2B65C1566D0D /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		06D8C567A40A2B65C1566D0D /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				5D51BFCC8EFE92C6B25E54A7 /* FreeFlow.app */,
+				ADE544FC1DC58DBB62B9ED86 /* FreeFlowKeyboard.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		24549CBA3277FACB92BB1222 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				5A571B6B95B56FA5EE2361A8 /* Assets.xcassets */,
+				EA2FEAAFE0D104558D4D44E5 /* DictionaryScreen.swift */,
+				230EAF585BAE9A922E4D894A /* FlowEngine.swift */,
+				FC6137C1CAA7FB0C79E938E9 /* FreeFlow.entitlements */,
+				36895786E3C849485B60337D /* FreeFlowApp.swift */,
+				F99D71E827464FF1C06AF35A /* GroqLoginView.swift */,
+				71BAF3325571BAC9841D4A13 /* HomeView.swift */,
+				DAA9E9BBBBD27FD53EE922B5 /* Info.plist */,
+				FB35DC547F6E8F4056D00F24 /* MacShims.swift */,
+				F36AC39F16FA74300F269AA8 /* MainView.swift */,
+				486FADB67F4646FBC2FF5172 /* SettingsScreen.swift */,
+				623385581A1C46C74A8BEC96 /* Stores.swift */,
+				A6A30184BD4ED655AA43C988 /* StyleScreen.swift */,
+				1164BCBA82D8FB54832FA9E9 /* Theme.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		4B1D7BB8979CD9F9A70DBE43 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				95B2F92868F82009450CA512 /* FlowShared.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		B80FA555C01B23413988B236 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				033001BD7828B69CB90B372F /* ContextInferenceFailure.swift */,
+				AD3A08433BEAA9BF6E61DE75 /* DictionarySync.swift */,
+				F9C91DA155FB1172C6D991A3 /* GroqUsage.swift */,
+				21DFFB74EDFF513B37C99A55 /* LLMAPITransport.swift */,
+				09418B28B7E0C61C2F4DBF9D /* LLMCooldownManager.swift */,
+				F296964A1DCCB6F566FB0F65 /* ModelConfiguration.swift */,
+				BB098ACDAEDF3F09556B798D /* PostProcessingService.swift */,
+				5B6E06D19635FA74E9E8F2FA /* TemperatureCapabilityCache.swift */,
+				4091DB3FB4A90286CE7DB265 /* TranscriptionService.swift */,
+				2AA2DE0437FC2FC8B8C2338A /* TranscriptTextCore.swift */,
+				D39A82DD041F611F18D1713C /* VocabularyReplacements.swift */,
+				0049A1C868449DA5D4C7D02B /* WritingStyle.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		D23ABE616808EE71138B6336 /* FreeFlow */ = {
+			isa = PBXGroup;
+			children = (
+				D4E3B15514EDC9D8998F0C2A /* Resources */,
+				B80FA555C01B23413988B236 /* Sources */,
+			);
+			name = FreeFlow;
+			path = ..;
+			sourceTree = "<group>";
+		};
+		D4E3B15514EDC9D8998F0C2A /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				EE6C75F570F12FB5AAA3074E /* Fonts */,
+				9A69423D61C7A34919D01AF7 /* Sounds */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		EB25735653D92A081C0E89B3 /* Keyboard */ = {
+			isa = PBXGroup;
+			children = (
+				E2750BF1B603F1BC90262878 /* Info.plist */,
+				D5D88CB1121FD3D1CBD1792B /* Keyboard.entitlements */,
+				F45B0CCF0AC7A8AAFBC34B6F /* KeyboardViewController.swift */,
+				65055E648A0DD8E24E623328 /* KeyboardViews.swift */,
+			);
+			path = Keyboard;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		2040AFAD8B229ECCB5CD820B /* FreeFlow */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DE0184494FCA2C4C302E628F /* Build configuration list for PBXNativeTarget "FreeFlow" */;
+			buildPhases = (
+				AD8621ACCF99016D3A50184C /* Sources */,
+				6021CFCC1822BA9144ADFCF6 /* Resources */,
+				8C78BCE86FB6F21A0E2D3FA2 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				1DF805885796C9D378CD1A69 /* PBXTargetDependency */,
+			);
+			name = FreeFlow;
+			packageProductDependencies = (
+			);
+			productName = FreeFlow;
+			productReference = 5D51BFCC8EFE92C6B25E54A7 /* FreeFlow.app */;
+			productType = "com.apple.product-type.application";
+		};
+		B4A6CD284D14A2D2BE1C5530 /* FreeFlowKeyboard */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 02BC13522E79D2BF68D6A3F8 /* Build configuration list for PBXNativeTarget "FreeFlowKeyboard" */;
+			buildPhases = (
+				77EB0A290725780A92F68A13 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FreeFlowKeyboard;
+			packageProductDependencies = (
+			);
+			productName = FreeFlowKeyboard;
+			productReference = ADE544FC1DC58DBB62B9ED86 /* FreeFlowKeyboard.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		200ECFE6A5A17EB11B935328 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					2040AFAD8B229ECCB5CD820B = {
+						DevelopmentTeam = T5TC78YWL2;
+						ProvisioningStyle = Automatic;
+					};
+					B4A6CD284D14A2D2BE1C5530 = {
+						DevelopmentTeam = T5TC78YWL2;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 6DF96E58DFC21E9C43FDFFCA /* Build configuration list for PBXProject "FreeFlowiOS" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 048C25CC2769E92B9DDFDF33;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 06D8C567A40A2B65C1566D0D /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				2040AFAD8B229ECCB5CD820B /* FreeFlow */,
+				B4A6CD284D14A2D2BE1C5530 /* FreeFlowKeyboard */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		6021CFCC1822BA9144ADFCF6 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4B9044E8947A2FD38B1A5F5A /* Assets.xcassets in Resources */,
+				C10971ACBCF78969990153A8 /* Fonts in Resources */,
+				61D6E61F0506A8039F1274FC /* Sounds in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		77EB0A290725780A92F68A13 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0A202D6E48734BD0371EFED1 /* FlowShared.swift in Sources */,
+				C412E2263AD6AFC6CBF35D89 /* KeyboardViewController.swift in Sources */,
+				9F623137CD0F686A330E3B67 /* KeyboardViews.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AD8621ACCF99016D3A50184C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				01C93EC1F692323F294A09D0 /* ContextInferenceFailure.swift in Sources */,
+				3F16CDECFDC1496C5DF4CF51 /* DictionaryScreen.swift in Sources */,
+				47B13DCDFEB820F2219A4F3D /* DictionarySync.swift in Sources */,
+				DD67B9D4FD00D348D2BB32D9 /* FlowEngine.swift in Sources */,
+				A358D2E36A51B95EDCFA2A7E /* FlowShared.swift in Sources */,
+				C3D3CDD066ADA9E9E654EDCA /* FreeFlowApp.swift in Sources */,
+				88946AADED2C9572E4F1573B /* GroqLoginView.swift in Sources */,
+				699B3BD5F08B190924022E49 /* GroqUsage.swift in Sources */,
+				72C612E1520C31E152DB904E /* HomeView.swift in Sources */,
+				85E2AD6CF0313A1AF4A4FBE7 /* LLMAPITransport.swift in Sources */,
+				815A938723CFD8969539FE60 /* LLMCooldownManager.swift in Sources */,
+				5ECAEC99B332F403FD3F4D36 /* MacShims.swift in Sources */,
+				BFBF95E572BD9FC0303F5541 /* MainView.swift in Sources */,
+				0FAA2800D461BBF41D25C8BC /* ModelConfiguration.swift in Sources */,
+				A92A8D9F8025BB62487D17CB /* PostProcessingService.swift in Sources */,
+				45647D04EE416A96B4EF979D /* SettingsScreen.swift in Sources */,
+				51041501BAE4A19A6D8F07C3 /* Stores.swift in Sources */,
+				3CDE777275EF77C015F91995 /* StyleScreen.swift in Sources */,
+				3D7C82C4CF1B51CB3E36273C /* TemperatureCapabilityCache.swift in Sources */,
+				13D1FB513C59ED7E71C79774 /* Theme.swift in Sources */,
+				4F323199060F490679487608 /* TranscriptTextCore.swift in Sources */,
+				8A1F2DBC46F1A63D9EBA116A /* TranscriptionService.swift in Sources */,
+				340C4A4666A5F85E52005C95 /* VocabularyReplacements.swift in Sources */,
+				A107327E7F9BF2F7AE3EACD8 /* WritingStyle.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		1DF805885796C9D378CD1A69 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B4A6CD284D14A2D2BE1C5530 /* FreeFlowKeyboard */;
+			targetProxy = EFD124743106D38A5F1E4F13 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		3C7BE2CA38F456F8A8A20712 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Keyboard/Keyboard.entitlements;
+				INFOPLIST_FILE = Keyboard/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.davidlopez.freeflow.keyboard;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		3FB13AD6D619DC1EC621E597 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/FreeFlow.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.davidlopez.freeflow;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		8BC336DD287E70DF0DB2BD61 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = T5TC78YWL2;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		9260616EF03589C47EA2013A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/FreeFlow.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.davidlopez.freeflow;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		B939DDF24055F784E492D21E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Keyboard/Keyboard.entitlements;
+				INFOPLIST_FILE = Keyboard/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.davidlopez.freeflow.keyboard;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		D16C3A4290C0683D824221B5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = T5TC78YWL2;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		02BC13522E79D2BF68D6A3F8 /* Build configuration list for PBXNativeTarget "FreeFlowKeyboard" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B939DDF24055F784E492D21E /* Debug */,
+				3C7BE2CA38F456F8A8A20712 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		6DF96E58DFC21E9C43FDFFCA /* Build configuration list for PBXProject "FreeFlowiOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D16C3A4290C0683D824221B5 /* Debug */,
+				8BC336DD287E70DF0DB2BD61 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		DE0184494FCA2C4C302E628F /* Build configuration list for PBXNativeTarget "FreeFlow" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3FB13AD6D619DC1EC621E597 /* Debug */,
+				9260616EF03589C47EA2013A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 200ECFE6A5A17EB11B935328 /* Project object */;
+}

@@ -888,6 +888,35 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         // Clear any stale recording flag left over from an unclean exit.
         AppState.writeRecordingStateFlag(false)
+
+        startDictionarySync()
+    }
+
+    // MARK: - Sincronización del diccionario con el iPhone
+
+    private var dictionarySyncTimer: Timer?
+    private let dictionarySyncQueue = DispatchQueue(label: "freeflow.dictionary-sync", qos: .utility)
+
+    /// Sincroniza al abrir y cada 15 segundos. Si la app del iPhone aún no ha creado
+    /// la carpeta de iCloud, no hace nada.
+    private func startDictionarySync() {
+        syncDictionaryNow()
+        dictionarySyncTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            self?.syncDictionaryNow()
+        }
+    }
+
+    func syncDictionaryNow() {
+        let fileURL = DictionarySync.macFolderURL.appendingPathComponent(DictionarySync.fileName)
+        dictionarySyncQueue.async { [weak self] in
+            let outcome = DictionarySync.sync(defaults: .standard, fileURL: fileURL, createFolderIfMissing: false)
+            guard outcome == .synced(changedLocally: true) else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let synced = UserDefaults.standard.string(forKey: self.customVocabularyStorageKey) ?? ""
+                if synced != self.customVocabulary { self.customVocabulary = synced }
+            }
+        }
     }
 
     deinit {
