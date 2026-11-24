@@ -6,6 +6,7 @@ enum DictionarySyncTests {
         testDeletionTravelsToOtherDevice()
         testNewestEditWins()
         testFullSyncRoundTripBetweenTwoDevices()
+        testUnreadableRemoteIsNotOverwritten()
     }
 
     private static let t0 = Date(timeIntervalSince1970: 1_000)
@@ -78,5 +79,23 @@ enum DictionarySyncTests {
         DictionarySync.sync(defaults: phone, fileURL: file, createFolderIfMissing: true, now: t2)
         DictionarySync.sync(defaults: mac, fileURL: file, createFolderIfMissing: false, now: t2.addingTimeInterval(1))
         TestSupport.expectEqual(mac.string(forKey: DictionarySync.vocabularyStorageKey), "Cutmax")
+    }
+
+    private static func testUnreadableRemoteIsNotOverwritten() {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DictionarySyncTests-\(UUID().uuidString)/Documents", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        let file = folder.appendingPathComponent(DictionarySync.fileName)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let unreadable = Data("not json".utf8)
+        try? unreadable.write(to: file)
+
+        let suite = "DictionarySyncTests-mac-\(UUID().uuidString)"
+        let mac = UserDefaults(suiteName: suite)!
+        defer { mac.removePersistentDomain(forName: suite) }
+        mac.set("Claude", forKey: DictionarySync.vocabularyStorageKey)
+
+        TestSupport.expectEqual(DictionarySync.sync(defaults: mac, fileURL: file, createFolderIfMissing: false, now: t0), .unavailable)
+        TestSupport.expectEqual(try? Data(contentsOf: file), unreadable)
     }
 }

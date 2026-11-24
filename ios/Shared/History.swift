@@ -38,7 +38,7 @@ enum DictationHistory {
         defaults.set(defaults.double(forKey: totalSecondsKey) + seconds, forKey: totalSecondsKey)
         var days = Set(defaults.stringArray(forKey: daysKey) ?? [])
         days.insert(dayString(date))
-        defaults.set(Array(days).sorted().suffix(800), forKey: daysKey)
+        defaults.set(Array(days.sorted().suffix(800)), forKey: daysKey)
 
         NotificationCenter.default.post(name: .dictationHistoryChanged, object: nil)
     }

@@ -214,6 +214,7 @@ enum DictionarySync {
         let placeholder = folder.appendingPathComponent("." + fileName + ".icloud")
         if FileManager.default.fileExists(atPath: placeholder.path) {
             try? FileManager.default.startDownloadingUbiquitousItem(at: fileURL)
+            return .unavailable
         }
 
         let vocabulary = defaults.string(forKey: vocabularyStorageKey) ?? ""
@@ -222,10 +223,12 @@ enum DictionarySync {
             .flatMap { try? decoder.decode(Document.self, from: $0) } ?? Document()
 
         let local = recordLocalChanges(vocabulary: vocabulary, rules: rules, snapshot: snapshot, now: now)
-        let remote = readRemote(at: fileURL) ?? Document()
+        // Si el archivo existe pero no se puede leer, no lo pisa: lo intenta en la próxima vuelta.
+        let remoteExists = FileManager.default.fileExists(atPath: fileURL.path)
+        guard let remote = remoteExists ? readRemote(at: fileURL) : Document() else { return .unavailable }
         let merged = merge(local: local, remote: remote)
 
-        if merged != remote || !FileManager.default.fileExists(atPath: fileURL.path) {
+        if merged != remote || !remoteExists {
             do { try writeRemote(merged, to: fileURL) } catch { return .unavailable }
         }
         if let data = try? encoder.encode(merged) {
