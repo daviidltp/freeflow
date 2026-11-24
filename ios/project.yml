@@ -35,6 +35,8 @@ targets:
       - path: ../Sources/LLMAPITransport.swift
       - path: ../Sources/TemperatureCapabilityCache.swift
       - path: ../Sources/GroqUsage.swift
+      - path: ../Sources/GroqDirectTransport.swift
+      - path: ../Sources/HTTP1Codec.swift
       - path: ../Resources/Fonts
         type: folder
       - path: ../Resources/Sounds

@@ -40,4 +40,3 @@ enum DemoData {
         defaults.set(true, forKey: KeyboardSetupView.readyKey)
     }
 }
-
