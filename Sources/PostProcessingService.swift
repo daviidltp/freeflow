@@ -755,10 +755,10 @@ Model: \(model)
     /// examples over the "No translation" rule. Nothing is detected from the
     /// transcript, so Auto-detect adds nothing, and neither does English, whose
     /// dictation already matches the examples.
-    /// Cuándo repetir una limpieza que tarda: algo más de lo que suele tardar en tus
-    /// dictados de ese largo (0,45 s de base y 5 ms por palabra).
+    /// Cuándo repetir una limpieza que tarda: solo en los atascos (0,9 s de base y 5 ms
+    /// por palabra), porque cada limpieza gasta mucha cuota de tokens por minuto.
     static func hedgeDelay(transcript: String) -> TimeInterval {
-        0.45 + 0.005 * Double(transcript.split(whereSeparator: { $0.isWhitespace }).count)
+        0.9 + 0.005 * Double(transcript.split(whereSeparator: { $0.isWhitespace }).count)
     }
 
     static func cleanupSystemPrompt(

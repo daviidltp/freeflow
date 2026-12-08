@@ -12,22 +12,16 @@ enum IncrementalTranscriptionTests {
         Array(repeating: 20, count: Int(seconds * Double(rate)))
     }
 
-    private static func events(_ audio: [Int16], block: Int = 1000) -> (events: PauseChunker.Events, lastSoundEnd: Int) {
+    private static func cuts(_ audio: [Int16], block: Int = 1000) -> [Int] {
         var chunker = PauseChunker()
-        var result = PauseChunker.Events()
+        var result: [Int] = []
         var index = 0
         while index < audio.count {
             let end = min(index + block, audio.count)
-            let events = chunker.append(Array(audio[index..<end]))
-            result.cuts += events.cuts
-            result.pauses += events.pauses
+            result += chunker.append(Array(audio[index..<end]))
             index = end
         }
-        return (result, chunker.lastSoundEnd)
-    }
-
-    private static func cuts(_ audio: [Int16]) -> [Int] {
-        events(audio).events.cuts
+        return result
     }
 
     private final class Counter: @unchecked Sendable {
@@ -81,18 +75,9 @@ enum IncrementalTranscriptionTests {
         TestSupport.expectEqual(cuts(speech(40)), [])
         TestSupport.expectEqual(cuts(speech(16) + silence(0.4) + speech(5)), [])
 
-        // Avisa de cada pausa de 0,5 s tras hablar, una sola vez por pausa.
-        let paused = events(speech(3) + silence(2) + speech(2) + silence(0.3) + speech(1) + silence(1))
-        TestSupport.expectEqual(paused.events.pauses, [Int(3.5 * Double(rate)), Int(8.8 * Double(rate))])
-        TestSupport.expectEqual(paused.lastSoundEnd, Int(8.3 * Double(rate)))
-        TestSupport.expectEqual(events(silence(3)).events.pauses, [])
-        // Una palabra dicha bajito tras la pausa cuenta como sonido.
-        let soft = (0..<16_000).map { Int16(260 * sin(Double($0) * 0.2)) }
-        TestSupport.expectEqual(events(speech(3) + silence(1) + soft + silence(0.5)).lastSoundEnd, 5 * rate)
-
         // Cuándo se repite una petición lenta.
         TestSupport.expectApproximatelyEqual(TranscriptionService.hedgeDelay(audioBytes: 10 * 32_000), 0.6)
-        TestSupport.expectApproximatelyEqual(PostProcessingService.hedgeDelay(transcript: "uno dos tres cuatro"), 0.47)
+        TestSupport.expectApproximatelyEqual(PostProcessingService.hedgeDelay(transcript: "uno dos tres cuatro"), 0.92)
 
         // Un final de menos de 8 s se transcribe junto con el trozo anterior.
         let cutPoints = [15 * rate, 30 * rate, 45 * rate]
