@@ -122,8 +122,28 @@ class TranscriptionService {
         }
     }
 
+    /// Límite de Groq para el `prompt` de transcripción.
+    static let maximumPromptCharacters = 896
+    /// Cuánto texto previo se pasa como pista al transcribir por trozos.
+    static let maximumPreviousTextCharacters = 200
+
+    /// Pista para un trozo: el glosario y el final de lo ya transcrito, como hace
+    /// Whisper entre ventanas, sin pasar del límite del proveedor.
+    static func prompt(vocabulary: String?, previousText: String?) -> String? {
+        let vocabulary = vocabulary?.isEmpty == false ? vocabulary : nil
+        let previous = (previousText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let room = min(maximumPreviousTextCharacters, maximumPromptCharacters - (vocabulary.map { $0.count + 1 } ?? 0))
+        guard !previous.isEmpty, room > 0 else { return vocabulary }
+        var tail = String(previous.suffix(room))
+        if tail.count < previous.count, let space = tail.firstIndex(of: " ") {
+            tail = String(tail[tail.index(after: space)...])
+        }
+        guard !tail.isEmpty else { return vocabulary }
+        return vocabulary.map { $0 + " " + tail } ?? tail
+    }
+
     // Upload audio file, submit for transcription, poll until done, return text
-    func transcribe(fileURL: URL) async throws -> String {
+    func transcribe(fileURL: URL, previousText: String? = nil) async throws -> String {
         guard !Task.isCancelled else {
             throw CancellationError()
         }
@@ -144,7 +164,7 @@ class TranscriptionService {
                         guard let self else {
                             throw TranscriptionError.transcriptionFailed("Transcription service deallocated")
                         }
-                        let result = try await self.transcribeAudio(fileURL: fileURL)
+                        let result = try await self.transcribeAudio(fileURL: fileURL, previousText: previousText)
                         raceState.finish(.success(result))
                     } catch {
                         raceState.finish(.failure(Self.transcriptionTimeoutErrorIfNeeded(
@@ -172,8 +192,9 @@ class TranscriptionService {
     }
 
     // Send audio file for transcription and return text
-    private func transcribeAudio(fileURL: URL) async throws -> String {
-        let first = try await transcribeAudioWithURLSession(fileURL: fileURL, vocabularyPrompt: vocabularyPrompt)
+    private func transcribeAudio(fileURL: URL, previousText: String?) async throws -> String {
+        let prompt = Self.prompt(vocabulary: vocabularyPrompt, previousText: previousText)
+        let first = try await transcribeAudioWithURLSession(fileURL: fileURL, vocabularyPrompt: prompt)
         guard let vocabularyPrompt else { return first.text }
         // Whisper a veces repite la pista de vocabulario ("Glosario: Claude, Codex…") en vez de
         // transcribir. Si pasa, se vuelve a pedir sin la pista.

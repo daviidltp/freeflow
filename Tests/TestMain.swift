@@ -23,6 +23,7 @@ struct FreeFlowTests {
         TranscriptTextCoreTests.run()
         AppTextInsertionCoreTests.run()
         AppTextInsertionDispatchTests.run()
+        IncrementalTranscriptionTests.run()
         await TranscriptionServiceTests.run()
         await APIConfigurationDraftTests.run()
         print("FreeFlowTests passed")

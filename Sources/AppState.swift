@@ -662,6 +662,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var pendingShortcutStartTask: Task<Void, Never>?
     private var pendingShortcutStartMode: RecordingTriggerMode?
     private var realtimeService: RealtimeTranscriptionService?
+    private var incrementalTranscriber: IncrementalTranscriber?
     private var automaticTerminationDisabled = false
     private var activeAudioInterruption: ActiveAudioInterruption?
     private var pendingOverlayDismissToken: UUID?
@@ -2413,6 +2414,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
 
         startRealtimeStreamingIfEnabled()
+        startIncrementalTranscriptionIfEnabled()
         if transcriptionEngine == .parakeet {
             // Despierta Parakeet mientras hablas para que al terminar responda enseguida.
             LocalParakeetEngine.shared.prewarm()
@@ -2748,6 +2750,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// strict order to avoid paying for both when realtime succeeds.
     private static func resolveRawTranscript(
         realtimeService: RealtimeTranscriptionService?,
+        incrementalTranscriber: IncrementalTranscriber?,
         fileService: TranscriptionService,
         fileURL: URL
     ) async throws -> String {
@@ -2765,6 +2768,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 try Task.checkCancellation()
                 return try await fileService.transcribe(fileURL: fileURL)
             }
+        }
+        if let incrementalTranscriber {
+            return try await incrementalTranscriber.finish(recordingURL: fileURL)
         }
         return try await fileService.transcribe(fileURL: fileURL)
     }
@@ -2812,7 +2818,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let timingStart = ContinuousClock.now
         audioRecorder.stopRecording { [weak self] fileURL in
             guard let self else { return }
+            let activeIncremental = self.incrementalTranscriber
+            self.incrementalTranscriber = nil
+            self.audioRecorder.onRecordedSamples = nil
             guard let fileURL else {
+                activeIncremental?.cancel()
                 self.isTranscribing = false
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
@@ -2824,6 +2834,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
             }
 
             guard self.isTranscribing else {
+                activeIncremental?.cancel()
                 self.tearDownRealtimeService()
                 self.audioRecorder.cleanup()
                 self.refreshAvailableMicrophonesIfNeeded()
@@ -2854,6 +2865,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 }
                 self.transcribingAudioFileName = nil
                 activeRealtime?.cancel()
+                activeIncremental?.cancel()
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
                 self.refreshAvailableMicrophonesIfNeeded()
@@ -2862,11 +2874,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
             self.transcriptionTask = Task {
                 defer {
                     activeRealtime?.cancel()
+                    activeIncremental?.cancel()
                 }
                 do {
                     let transcriptionService = try self.makeTranscriptionService()
                     async let transcript = Self.resolveRawTranscript(
                         realtimeService: activeRealtime,
+                        incrementalTranscriber: activeIncremental,
                         fileService: transcriptionService,
                         fileURL: transcriptionFileURL
                     )
@@ -3165,6 +3179,20 @@ final class AppState: ObservableObject, @unchecked Sendable {
         audioRecorder.onPCM16Samples = nil
         realtimeService?.cancel()
         realtimeService = nil
+        audioRecorder.onRecordedSamples = nil
+        incrementalTranscriber?.cancel()
+        incrementalTranscriber = nil
+    }
+
+    /// En la nube, transcribe por trozos mientras se habla para que al soltar solo quede el final.
+    private func startIncrementalTranscriptionIfEnabled() {
+        guard transcriptionEngine == .cloud, realtimeService == nil,
+              let service = try? makeTranscriptionService() else { return }
+        let transcriber = IncrementalTranscriber(service: service)
+        incrementalTranscriber = transcriber
+        audioRecorder.onRecordedSamples = { [weak transcriber] samples in
+            transcriber?.append(samples)
+        }
     }
 
     private func startContextCapture() {

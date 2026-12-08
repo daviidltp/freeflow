@@ -1,0 +1,73 @@
+import AVFoundation
+import Foundation
+
+enum IncrementalTranscriptionTests {
+    private static let rate = PauseChunker.sampleRate
+
+    private static func speech(_ seconds: Double) -> [Int16] {
+        (0..<Int(seconds * Double(rate))).map { Int16(3000 * sin(Double($0) * 0.2)) }
+    }
+
+    private static func silence(_ seconds: Double) -> [Int16] {
+        Array(repeating: 20, count: Int(seconds * Double(rate)))
+    }
+
+    private static func cuts(_ audio: [Int16], block: Int = 1000) -> [Int] {
+        var chunker = PauseChunker()
+        var result: [Int] = []
+        var index = 0
+        while index < audio.count {
+            let end = min(index + block, audio.count)
+            result += chunker.append(Array(audio[index..<end]))
+            index = end
+        }
+        return result
+    }
+
+    static func run() {
+        // Corta en mitad de la pausa, solo cuando el trozo ya pasa de 15 s.
+        TestSupport.expectEqual(cuts(speech(16) + silence(1) + speech(5)), [Int(16.3 * Double(rate))])
+        TestSupport.expectEqual(cuts(speech(10) + silence(1) + speech(10)), [])
+        // Sin pausas no se corta nunca: no se parte ninguna palabra.
+        TestSupport.expectEqual(cuts(speech(40)), [])
+        TestSupport.expectEqual(cuts(speech(16) + silence(0.4) + speech(5)), [])
+
+        // Un final de menos de 8 s se transcribe junto con el trozo anterior.
+        let cutPoints = [15 * rate, 30 * rate, 45 * rate]
+        let minimumTail = IncrementalTranscriber.minimumTailSamples
+        TestSupport.expectEqual(IncrementalTranscriber.keptChunkCount(cuts: cutPoints, totalSamples: 50 * rate, minimumTailSamples: minimumTail), 2)
+        TestSupport.expectEqual(IncrementalTranscriber.keptChunkCount(cuts: cutPoints, totalSamples: 60 * rate, minimumTailSamples: minimumTail), 3)
+        TestSupport.expectEqual(IncrementalTranscriber.keptChunkCount(cuts: [15 * rate], totalSamples: 20 * rate, minimumTailSamples: minimumTail), 0)
+
+        TestSupport.expectEqual(IncrementalTranscriber.join([" Hola. ", "", "Adiós."]), "Hola. Adiós.")
+
+        // La pista lleva el glosario y el final del texto anterior, sin pasar del límite.
+        TestSupport.expectEqual(TranscriptionService.prompt(vocabulary: nil, previousText: nil), nil)
+        TestSupport.expectEqual(TranscriptionService.prompt(vocabulary: "Glosario: Budky.", previousText: "  "), "Glosario: Budky.")
+        TestSupport.expectEqual(TranscriptionService.prompt(vocabulary: nil, previousText: "Hola, qué tal."), "Hola, qué tal.")
+        TestSupport.expectEqual(TranscriptionService.prompt(vocabulary: "Glosario: Budky.", previousText: "Hola."), "Glosario: Budky. Hola.")
+        let longText = Array(repeating: "palabra", count: 100).joined(separator: " ")
+        let prompt = TranscriptionService.prompt(vocabulary: "Glosario: Budky.", previousText: longText) ?? ""
+        TestSupport.expect(prompt.hasPrefix("Glosario: Budky. palabra"), "tail starts at a word")
+        TestSupport.expect(prompt.count <= "Glosario: Budky. ".count + TranscriptionService.maximumPreviousTextCharacters, "tail is bounded")
+        let fullGlossary = String(repeating: "x", count: 600)
+        let bounded = TranscriptionService.prompt(vocabulary: fullGlossary, previousText: longText) ?? ""
+        TestSupport.expect(bounded.count <= TranscriptionService.maximumPromptCharacters, "prompt fits the provider limit")
+
+        // Los trozos se suben como WAV de 16 kHz mono PCM16, igual que la grabación.
+        let samples: [Int16] = [0, 1000, -1000, 32767, -32768]
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            try IncrementalTranscriber.wavData(samples).write(to: url)
+            let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatInt16, interleaved: true)
+            TestSupport.expectEqual(file.processingFormat.sampleRate, Double(rate))
+            TestSupport.expectEqual(file.processingFormat.channelCount, 1)
+            let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 16)!
+            try file.read(into: buffer)
+            TestSupport.expectEqual(Array(UnsafeBufferPointer(start: buffer.int16ChannelData![0], count: Int(buffer.frameLength))), samples)
+        } catch {
+            TestSupport.expect(false, "WAV round trip failed: \(error)")
+        }
+    }
+}
