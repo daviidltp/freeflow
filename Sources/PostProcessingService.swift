@@ -571,7 +571,11 @@ Model: \(model)
 
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
-        let (data, response) = try await transport(request)
+        let transport = transport
+        let sentRequest = request
+        let (data, response) = try await HedgedRequest.run(after: Self.hedgeDelay(transcript: transcript)) {
+            try await transport(sentRequest)
+        }
         guard let httpResponse = response as? HTTPURLResponse else {
             throw PostProcessingError.invalidResponse("No HTTP response")
         }
@@ -751,6 +755,12 @@ Model: \(model)
     /// examples over the "No translation" rule. Nothing is detected from the
     /// transcript, so Auto-detect adds nothing, and neither does English, whose
     /// dictation already matches the examples.
+    /// Cuándo repetir una limpieza que tarda: algo más de lo que suele tardar en tus
+    /// dictados de ese largo (0,45 s de base y 5 ms por palabra).
+    static func hedgeDelay(transcript: String) -> TimeInterval {
+        0.45 + 0.005 * Double(transcript.split(whereSeparator: { $0.isWhitespace }).count)
+    }
+
     static func cleanupSystemPrompt(
         customSystemPrompt: String,
         outputLanguage: String,

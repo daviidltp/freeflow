@@ -663,6 +663,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var pendingShortcutStartMode: RecordingTriggerMode?
     private var realtimeService: RealtimeTranscriptionService?
     private var incrementalTranscriber: IncrementalTranscriber?
+    /// Limpieza preparada en una pausa con el texto dicho hasta ahí.
+    private struct SpeculativeCleanup {
+        let rawTranscript: String
+        let task: Task<(finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String), Never>
+    }
+    private var speculativeCleanup: SpeculativeCleanup?
     private var automaticTerminationDisabled = false
     private var activeAudioInterruption: ActiveAudioInterruption?
     private var pendingOverlayDismissToken: UUID?
@@ -2821,8 +2827,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
             let activeIncremental = self.incrementalTranscriber
             self.incrementalTranscriber = nil
             self.audioRecorder.onRecordedSamples = nil
+            let speculation = self.speculativeCleanup
+            self.speculativeCleanup = nil
             guard let fileURL else {
                 activeIncremental?.cancel()
+                speculation?.task.cancel()
                 self.isTranscribing = false
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
@@ -2835,6 +2844,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
             guard self.isTranscribing else {
                 activeIncremental?.cancel()
+                speculation?.task.cancel()
                 self.tearDownRealtimeService()
                 self.audioRecorder.cleanup()
                 self.refreshAvailableMicrophonesIfNeeded()
@@ -2866,6 +2876,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 self.transcribingAudioFileName = nil
                 activeRealtime?.cancel()
                 activeIncremental?.cancel()
+                speculation?.task.cancel()
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
                 self.refreshAvailableMicrophonesIfNeeded()
@@ -2915,17 +2926,24 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     await MainActor.run { [weak self] in
                         self?.debugStatusMessage = "Running post-processing"
                     }
-                    let result = await self.processTranscript(
-                        parsedTranscript.transcript,
-                        intent: sessionIntent,
-                        context: appContext,
-                        postProcessingService: postProcessingService,
-                        customVocabulary: self.customVocabulary,
-                        customSystemPrompt: self.customSystemPrompt,
-                        outputLanguage: self.outputLanguage,
-                        dictationLanguage: Self.dictationLanguageName(for: self.transcriptionLanguage),
-                        preserveExactWording: self.preserveExactWording
-                    )
+                    let result: (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)
+                    if let speculation, sessionContext != nil, speculation.rawTranscript == rawTranscript {
+                        // Ya se limpió este mismo texto en la última pausa.
+                        result = await speculation.task.value
+                    } else {
+                        speculation?.task.cancel()
+                        result = await self.processTranscript(
+                            parsedTranscript.transcript,
+                            intent: sessionIntent,
+                            context: appContext,
+                            postProcessingService: postProcessingService,
+                            customVocabulary: self.customVocabulary,
+                            customSystemPrompt: self.customSystemPrompt,
+                            outputLanguage: self.outputLanguage,
+                            dictationLanguage: Self.dictationLanguageName(for: self.transcriptionLanguage),
+                            preserveExactWording: self.preserveExactWording
+                        )
+                    }
                     try Task.checkCancellation()
 
                     let timingDone = ContinuousClock.now
@@ -3182,13 +3200,55 @@ final class AppState: ObservableObject, @unchecked Sendable {
         audioRecorder.onRecordedSamples = nil
         incrementalTranscriber?.cancel()
         incrementalTranscriber = nil
+        speculativeCleanup?.task.cancel()
+        speculativeCleanup = nil
+    }
+
+    /// Mientras se graba, limpia el texto dicho hasta una pausa; si al soltar no se ha
+    /// dicho nada más, ese resultado se pega sin esperar.
+    private func startSpeculativeCleanup(rawTranscript: String) {
+        guard isRecording, incrementalTranscriber != nil, case .dictation = currentSessionIntent,
+              let context = capturedContext else { return }
+        let parsed = Self.parseTranscriptCommands(
+            from: rawTranscript,
+            pressEnterCommandEnabled: isPressEnterVoiceCommandEnabled
+        )
+        let postProcessingService = PostProcessingService(
+            apiKey: apiKey,
+            baseURL: apiBaseURL,
+            preferredModel: postProcessingModel,
+            preferredFallbackModel: postProcessingFallbackModel,
+            instructionExecutionGuardEnabled: instructionExecutionGuardEnabled
+        )
+        let customVocabulary = customVocabulary
+        let customSystemPrompt = customSystemPrompt
+        let outputLanguage = outputLanguage
+        let dictationLanguage = Self.dictationLanguageName(for: transcriptionLanguage)
+        let preserveExactWording = preserveExactWording
+        speculativeCleanup?.task.cancel()
+        speculativeCleanup = SpeculativeCleanup(rawTranscript: rawTranscript, task: Task { [weak self] in
+            guard let self else { return ("", .skippedEmptyRawTranscript, "") }
+            return await self.processTranscript(
+                parsed.transcript,
+                intent: .dictation,
+                context: context,
+                postProcessingService: postProcessingService,
+                customVocabulary: customVocabulary,
+                customSystemPrompt: customSystemPrompt,
+                outputLanguage: outputLanguage,
+                dictationLanguage: dictationLanguage,
+                preserveExactWording: preserveExactWording
+            )
+        })
     }
 
     /// En la nube, transcribe por trozos mientras se habla para que al soltar solo quede el final.
     private func startIncrementalTranscriptionIfEnabled() {
         guard transcriptionEngine == .cloud, realtimeService == nil,
               let service = try? makeTranscriptionService() else { return }
-        let transcriber = IncrementalTranscriber(service: service)
+        let transcriber = IncrementalTranscriber(service: service) { [weak self] rawTranscript in
+            DispatchQueue.main.async { self?.startSpeculativeCleanup(rawTranscript: rawTranscript) }
+        }
         incrementalTranscriber = transcriber
         audioRecorder.onRecordedSamples = { [weak transcriber] samples in
             transcriber?.append(samples)

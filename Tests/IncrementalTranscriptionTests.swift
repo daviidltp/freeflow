@@ -12,16 +12,56 @@ enum IncrementalTranscriptionTests {
         Array(repeating: 20, count: Int(seconds * Double(rate)))
     }
 
-    private static func cuts(_ audio: [Int16], block: Int = 1000) -> [Int] {
+    private static func events(_ audio: [Int16], block: Int = 1000) -> (events: PauseChunker.Events, lastVoicedEnd: Int) {
         var chunker = PauseChunker()
-        var result: [Int] = []
+        var result = PauseChunker.Events()
         var index = 0
         while index < audio.count {
             let end = min(index + block, audio.count)
-            result += chunker.append(Array(audio[index..<end]))
+            let events = chunker.append(Array(audio[index..<end]))
+            result.cuts += events.cuts
+            result.pauses += events.pauses
             index = end
         }
-        return result
+        return (result, chunker.lastVoicedEnd)
+    }
+
+    private static func cuts(_ audio: [Int16]) -> [Int] {
+        events(audio).events.cuts
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        func next() -> Int { lock.withLock { value += 1; return value } }
+        var count: Int { lock.withLock { value } }
+    }
+
+    static func runAsync() async {
+        // Responde rápido: no se repite.
+        let fast = Counter()
+        let quick = try? await HedgedRequest.run(after: 0.2) { fast.next() }
+        TestSupport.expectEqual(quick, 1)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        TestSupport.expectEqual(fast.count, 1)
+
+        // La primera se queda colgada: la repetida gana.
+        let slow = Counter()
+        let hedged = try? await HedgedRequest.run(after: 0.05) { () async throws -> Int in
+            let attempt = slow.next()
+            if attempt == 1 { try await Task.sleep(nanoseconds: 5_000_000_000) }
+            return attempt
+        }
+        TestSupport.expectEqual(hedged, 2)
+
+        // Si la primera falla, la repetida sirve de reintento.
+        let failing = Counter()
+        let retried = try? await HedgedRequest.run(after: 0.05) { () async throws -> Int in
+            let attempt = failing.next()
+            if attempt == 1 { throw URLError(.networkConnectionLost) }
+            return attempt
+        }
+        TestSupport.expectEqual(retried, 2)
     }
 
     static func run() {
@@ -31,6 +71,16 @@ enum IncrementalTranscriptionTests {
         // Sin pausas no se corta nunca: no se parte ninguna palabra.
         TestSupport.expectEqual(cuts(speech(40)), [])
         TestSupport.expectEqual(cuts(speech(16) + silence(0.4) + speech(5)), [])
+
+        // Avisa de cada pausa de 0,5 s tras hablar, una sola vez por pausa.
+        let paused = events(speech(3) + silence(2) + speech(2) + silence(0.3) + speech(1) + silence(1))
+        TestSupport.expectEqual(paused.events.pauses, [Int(3.5 * Double(rate)), Int(8.8 * Double(rate))])
+        TestSupport.expectEqual(paused.lastVoicedEnd, Int(8.3 * Double(rate)))
+        TestSupport.expectEqual(events(silence(3)).events.pauses, [])
+
+        // Cuándo se repite una petición lenta.
+        TestSupport.expectApproximatelyEqual(TranscriptionService.hedgeDelay(audioBytes: 10 * 32_000), 0.6)
+        TestSupport.expectApproximatelyEqual(PostProcessingService.hedgeDelay(transcript: "uno dos tres cuatro"), 0.47)
 
         // Un final de menos de 8 s se transcribe junto con el trozo anterior.
         let cutPoints = [15 * rate, 30 * rate, 45 * rate]

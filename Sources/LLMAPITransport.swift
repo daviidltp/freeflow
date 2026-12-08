@@ -267,3 +267,33 @@ enum LLMAPITransport {
             .send(request, body: bodyData, session: session)
     }
 }
+
+/// Si una petición tarda más de lo normal (Groq a veces la deja en cola), lanza otra
+/// igual y se queda con la primera que responda. Solo cuenta como fallo un error de
+/// red; una respuesta HTTP, sea cual sea, gana.
+enum HedgedRequest {
+    static func run<T: Sendable>(
+        after delay: TimeInterval,
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+                return try await operation()
+            }
+            var firstError: Error?
+            while true {
+                do {
+                    guard let value = try await group.next() else { break }
+                    group.cancelAll()
+                    return value
+                } catch {
+                    if firstError == nil { firstError = error }
+                    try Task.checkCancellation()
+                }
+            }
+            throw firstError ?? CancellationError()
+        }
+    }
+}

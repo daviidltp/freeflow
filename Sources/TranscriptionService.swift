@@ -214,6 +214,12 @@ class TranscriptionService {
         return first.text
     }
 
+    /// Cuándo repetir una transcripción que tarda: algo más de lo que suele tardar en
+    /// tus dictados para esa duración (0,4 s de base y 20 ms por segundo de audio).
+    static func hedgeDelay(audioBytes: Int) -> TimeInterval {
+        0.4 + 0.02 * Double(audioBytes) / 32_000
+    }
+
     /// Entre la transcripción original y la repetida sin pista, la que conserva más palabras.
     static func preferredTranscript(original: String, retry: String) -> String {
         TranscriptionResponseParser.wordCount(retry) > TranscriptionResponseParser.wordCount(original) ? retry : original
@@ -269,7 +275,10 @@ class TranscriptionService {
         )
 
         do {
-            let (data, response) = try await LLMAPITransport.upload(for: request, from: body)
+            let request = request
+            let (data, response) = try await HedgedRequest.run(after: Self.hedgeDelay(audioBytes: audioData.count)) {
+                try await LLMAPITransport.upload(for: request, from: body)
+            }
             return try validateTranscriptionResponse(data: data, response: response, fileURL: fileURL)
         } catch {
             let nsError = error as NSError
