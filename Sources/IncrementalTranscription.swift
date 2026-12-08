@@ -20,9 +20,12 @@ struct PauseChunker {
     static let speculationPauseFrames = 25 // 0,5 s
     static let silenceFloor = 150.0
     static let silenceRatio = 0.1
+    /// Umbral más fino para decidir si se dijo algo tras la pausa: una palabra dicha
+    /// bajito cuenta, y entonces no se reutiliza el texto preparado.
+    static let soundRatio = 0.03
 
-    /// Fin (en muestras) del último tramo con voz.
-    private(set) var lastVoicedEnd = 0
+    /// Fin (en muestras) del último sonido por encima del umbral fino.
+    private(set) var lastSoundEnd = 0
     private var consumed = 0
     private var lastCut = 0
     private var peak = 0.0
@@ -46,11 +49,13 @@ struct PauseChunker {
             consumed += Self.frameSamples
             let rms = (sum / Double(Self.frameSamples)).squareRoot()
             peak = max(peak, rms)
+            if rms >= max(Self.silenceFloor, Self.soundRatio * peak) {
+                lastSoundEnd = consumed
+            }
             if rms < max(Self.silenceFloor, Self.silenceRatio * peak) {
                 silentFrames += 1
             } else {
                 silentFrames = 0
-                lastVoicedEnd = consumed
                 voicedSincePause = true
             }
             if voicedSincePause, silentFrames == Self.speculationPauseFrames {
@@ -177,10 +182,10 @@ final class IncrementalTranscriber: @unchecked Sendable {
 
     /// Une los trozos ya transcritos con el final de `recordingURL`, el WAV completo.
     func finish(recordingURL: URL) async throws -> String {
-        let (chunks, speculation, lastVoicedEnd): ([Chunk], Speculation?, Int) = lock.withLock {
+        let (chunks, speculation, lastSoundEnd): ([Chunk], Speculation?, Int) = lock.withLock {
             isClosed = true
             recorded = []
-            return (self.chunks, self.speculation, chunker.lastVoicedEnd)
+            return (self.chunks, self.speculation, chunker.lastSoundEnd)
         }
         let allTasks = chunks.map(\.task) + [speculation?.task].compactMap { $0 }
         return try await withTaskCancellationHandler {
@@ -195,7 +200,7 @@ final class IncrementalTranscriber: @unchecked Sendable {
             let tailStart = kept > 0 ? chunks[kept - 1].end : 0
             // Texto preparado en la última pausa: vale si no se ha hablado después.
             let reusable = speculation.flatMap { speculation in
-                !samples.isEmpty && speculation.tailStart == tailStart && lastVoicedEnd <= speculation.end ? speculation : nil
+                !samples.isEmpty && speculation.tailStart == tailStart && lastSoundEnd <= speculation.end ? speculation : nil
             }
             if reusable == nil { speculation?.task.cancel() }
             guard kept > 0 || reusable != nil else { return try await service.transcribe(fileURL: recordingURL) }

@@ -276,7 +276,7 @@ class TranscriptionService {
 
         do {
             let request = request
-            let (data, response) = try await HedgedRequest.run(after: Self.hedgeDelay(audioBytes: audioData.count)) {
+            let (data, response) = try await HedgedRequest.run(after: Self.hedgeDelay(audioBytes: audioData.count), isUsable: { HedgedRequest.isUsableHTTPResponse($0) }) {
                 try await LLMAPITransport.upload(for: request, from: body)
             }
             return try validateTranscriptionResponse(data: data, response: response, fileURL: fileURL)

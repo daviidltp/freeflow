@@ -12,7 +12,7 @@ enum IncrementalTranscriptionTests {
         Array(repeating: 20, count: Int(seconds * Double(rate)))
     }
 
-    private static func events(_ audio: [Int16], block: Int = 1000) -> (events: PauseChunker.Events, lastVoicedEnd: Int) {
+    private static func events(_ audio: [Int16], block: Int = 1000) -> (events: PauseChunker.Events, lastSoundEnd: Int) {
         var chunker = PauseChunker()
         var result = PauseChunker.Events()
         var index = 0
@@ -23,7 +23,7 @@ enum IncrementalTranscriptionTests {
             result.pauses += events.pauses
             index = end
         }
-        return (result, chunker.lastVoicedEnd)
+        return (result, chunker.lastSoundEnd)
     }
 
     private static func cuts(_ audio: [Int16]) -> [Int] {
@@ -62,6 +62,15 @@ enum IncrementalTranscriptionTests {
             return attempt
         }
         TestSupport.expectEqual(retried, 2)
+
+        // Un 429 rápido de la repetida no le gana a la primera, que sí responde bien.
+        let limited = Counter()
+        let preferred = try? await HedgedRequest.run(after: 0.05, isUsable: { $0 == 1 }) { () async throws -> Int in
+            let attempt = limited.next()
+            if attempt == 1 { try await Task.sleep(nanoseconds: 200_000_000) }
+            return attempt
+        }
+        TestSupport.expectEqual(preferred, 1)
     }
 
     static func run() {
@@ -75,8 +84,11 @@ enum IncrementalTranscriptionTests {
         // Avisa de cada pausa de 0,5 s tras hablar, una sola vez por pausa.
         let paused = events(speech(3) + silence(2) + speech(2) + silence(0.3) + speech(1) + silence(1))
         TestSupport.expectEqual(paused.events.pauses, [Int(3.5 * Double(rate)), Int(8.8 * Double(rate))])
-        TestSupport.expectEqual(paused.lastVoicedEnd, Int(8.3 * Double(rate)))
+        TestSupport.expectEqual(paused.lastSoundEnd, Int(8.3 * Double(rate)))
         TestSupport.expectEqual(events(silence(3)).events.pauses, [])
+        // Una palabra dicha bajito tras la pausa cuenta como sonido.
+        let soft = (0..<16_000).map { Int16(260 * sin(Double($0) * 0.2)) }
+        TestSupport.expectEqual(events(speech(3) + silence(1) + soft + silence(0.5)).lastSoundEnd, 5 * rate)
 
         // Cuándo se repite una petición lenta.
         TestSupport.expectApproximatelyEqual(TranscriptionService.hedgeDelay(audioBytes: 10 * 32_000), 0.6)

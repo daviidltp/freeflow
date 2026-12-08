@@ -573,7 +573,7 @@ Model: \(model)
 
         let transport = transport
         let sentRequest = request
-        let (data, response) = try await HedgedRequest.run(after: Self.hedgeDelay(transcript: transcript)) {
+        let (data, response) = try await HedgedRequest.run(after: Self.hedgeDelay(transcript: transcript), isUsable: { HedgedRequest.isUsableHTTPResponse($0) }) {
             try await transport(sentRequest)
         }
         guard let httpResponse = response as? HTTPURLResponse else {
