@@ -579,6 +579,7 @@ Model: \(model)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw PostProcessingError.invalidResponse("No HTTP response")
         }
+        CleanupTokenBudget.record(httpResponse)
 
         guard httpResponse.statusCode == 200 else {
             // For 429 responses, read how long the model is rate-limited from the headers so
@@ -936,5 +937,27 @@ Model: \(model)
 
         guard !terms.isEmpty else { return "" }
         return terms.joined(separator: ", ")
+    }
+}
+
+/// Tokens por minuto que le quedan a la limpieza según la última respuesta de Groq
+/// (`x-ratelimit-remaining-tokens`). El plan gratuito da 8000 por minuto y cada
+/// limpieza gasta unos 1000, así que una limpieza de más solo se lanza si sobran.
+enum CleanupTokenBudget {
+    static let minimumRemainingForExtraCleanup = 3_000
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var last: (remaining: Int, at: Date)?
+
+    static func record(_ response: HTTPURLResponse, now: Date = Date()) {
+        guard let text = response.value(forHTTPHeaderField: "x-ratelimit-remaining-tokens"),
+              let remaining = Int(text) else { return }
+        lock.withLock { last = (remaining, now) }
+    }
+
+    static func hasRoomForExtraCleanup(now: Date = Date()) -> Bool {
+        lock.withLock {
+            guard let last, now.timeIntervalSince(last.at) < 60 else { return true }
+            return last.remaining >= minimumRemainingForExtraCleanup
+        }
     }
 }

@@ -211,3 +211,18 @@ enum TranscriptOutputSanitizer {
         })
     }
 }
+
+/// Compara dos transcripciones por sus palabras, sin mayúsculas ni puntuación
+/// (las tildes sí cuentan).
+enum TranscriptWords {
+    static func words(_ text: String) -> [String] {
+        text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+    }
+
+    static func same(_ first: String, _ second: String) -> Bool {
+        let firstWords = words(first)
+        return !firstWords.isEmpty && firstWords == words(second)
+    }
+}

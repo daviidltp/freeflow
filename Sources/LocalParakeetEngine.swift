@@ -99,6 +99,20 @@ final class LocalParakeetEngine: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// Si el modelo ya está descargado (no se descarga solo para ayudar a la nube).
+    static var isModelDownloaded: Bool {
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return false }
+        let model = support.appendingPathComponent("FluidAudio/Models/\(TranscriptionEngine.parakeetModelName)")
+        return FileManager.default.fileExists(atPath: model.path)
+    }
+
+    /// Transcribe solo si el modelo ya está cargado; si no, devuelve nil sin esperar.
+    func transcribeIfReady(fileURL: URL) async -> String? {
+        let ready = queue.sync { state == .ready }
+        guard ready else { return nil }
+        return try? await transcribe(fileURL: fileURL)
+    }
+
     /// Cierra el ayudante y libera la memoria del modelo.
     func stop() {
         queue.async {

@@ -75,6 +75,24 @@ enum IncrementalTranscriptionTests {
         TestSupport.expectEqual(cuts(speech(40)), [])
         TestSupport.expectEqual(cuts(speech(16) + silence(0.4) + speech(5)), [])
 
+        // Misma transcripción si coinciden las palabras, aunque cambien mayúsculas y puntuación.
+        TestSupport.expect(TranscriptWords.same("Hola, ¿qué tal me escuchas?", "Hola ¿Qué tal me escuchas"), "same words")
+        TestSupport.expect(!TranscriptWords.same("Sube la PR de la práctica.", "Sube la peor de la práctica."), "different word")
+        TestSupport.expect(!TranscriptWords.same("esta bien", "está bien"), "accents count")
+        TestSupport.expect(!TranscriptWords.same("", ""), "empty is never the same")
+
+        // Solo se gasta una limpieza de más si quedan tokens de sobra en el último minuto.
+        let now = Date()
+        func response(remaining: Int) -> HTTPURLResponse {
+            HTTPURLResponse(url: URL(string: "https://api.groq.com")!, statusCode: 200, httpVersion: nil,
+                            headerFields: ["x-ratelimit-remaining-tokens": String(remaining)])!
+        }
+        CleanupTokenBudget.record(response(remaining: 1_500), now: now)
+        TestSupport.expect(!CleanupTokenBudget.hasRoomForExtraCleanup(now: now.addingTimeInterval(10)), "low budget")
+        TestSupport.expect(CleanupTokenBudget.hasRoomForExtraCleanup(now: now.addingTimeInterval(61)), "budget refills")
+        CleanupTokenBudget.record(response(remaining: 7_000), now: now)
+        TestSupport.expect(CleanupTokenBudget.hasRoomForExtraCleanup(now: now), "plenty of budget")
+
         // Cuándo se repite una petición lenta.
         TestSupport.expectApproximatelyEqual(TranscriptionService.hedgeDelay(audioBytes: 10 * 32_000), 0.6)
         TestSupport.expectApproximatelyEqual(PostProcessingService.hedgeDelay(transcript: "uno dos tres cuatro"), 0.92)
