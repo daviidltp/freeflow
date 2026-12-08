@@ -195,10 +195,10 @@ class TranscriptionService {
     private func transcribeAudio(fileURL: URL, previousText: String?) async throws -> String {
         let prompt = Self.prompt(vocabulary: vocabularyPrompt, previousText: previousText)
         let first = try await transcribeAudioWithURLSession(fileURL: fileURL, vocabularyPrompt: prompt)
-        guard let vocabularyPrompt else { return first.text }
-        // Whisper a veces repite la pista de vocabulario ("Glosario: Claude, Codex…") en vez de
+        guard let prompt else { return first.text }
+        // Whisper a veces repite la pista (glosario o texto anterior) en vez de
         // transcribir. Si pasa, se vuelve a pedir sin la pista.
-        if Self.looksLikePromptEcho(first.text, prompt: vocabularyPrompt) {
+        if Self.looksLikePromptEcho(first.text, prompt: prompt) {
             os_log(.info, log: transcriptionLog, "transcript looks like an echo of the vocabulary prompt; retrying without it")
             return try await transcribeAudioWithURLSession(fileURL: fileURL, vocabularyPrompt: nil).text
         }
