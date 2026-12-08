@@ -185,6 +185,9 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
     /// to a realtime transcription socket. The recorder writes a normalized
     /// 16 kHz mono PCM16 WAV file independently for upload-based transcription.
     var onPCM16Samples: ((Data) -> Void)?
+    /// Recibe en la cola de captura cada bloque de 16 kHz mono PCM16 tal como se
+    /// escribe en el WAV, en orden, para transcribir por trozos mientras se habla.
+    var onRecordedSamples: (([Int16]) -> Void)?
     /// Recibe el RMS de cada bloque de audio en la cola de captura (para el indicador de puntos).
     /// The closure lives inside a struct: stored directly as the lock's generic
     /// state, every read re-wrapped it in another thunk, so each audio block
@@ -561,6 +564,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         if sourceFormat == targetFormat {
             try activeAudioFile.write(from: inputBuffer)
             recordedFrameCount += AVAudioFramePosition(inputBuffer.frameLength)
+            emitRecordedSamples(inputBuffer)
             return
         }
 
@@ -572,6 +576,12 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         guard outputBuffer.frameLength > 0 else { return }
         try activeAudioFile.write(from: outputBuffer)
         recordedFrameCount += AVAudioFramePosition(outputBuffer.frameLength)
+        emitRecordedSamples(outputBuffer)
+    }
+
+    private func emitRecordedSamples(_ buffer: AVAudioPCMBuffer) {
+        guard let handler = onRecordedSamples, let samples = buffer.int16ChannelData?[0] else { return }
+        handler(Array(UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength))))
     }
 
     private func validatedPCMBufferFormat(

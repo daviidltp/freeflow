@@ -503,7 +503,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var transcriptionEngine: TranscriptionEngine = TranscriptionEngine.current {
         didSet {
             TranscriptionEngine.current = transcriptionEngine
-            if transcriptionEngine == .parakeet {
+            if transcriptionEngine == .parakeet || LocalParakeetEngine.isModelDownloaded {
                 LocalParakeetEngine.shared.warmUp()
             } else {
                 LocalParakeetEngine.shared.stop()
@@ -662,6 +662,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var pendingShortcutStartTask: Task<Void, Never>?
     private var pendingShortcutStartMode: RecordingTriggerMode?
     private var realtimeService: RealtimeTranscriptionService?
+    private var incrementalTranscriber: IncrementalTranscriber?
     private var automaticTerminationDisabled = false
     private var activeAudioInterruption: ActiveAudioInterruption?
     private var pendingOverlayDismissToken: UUID?
@@ -2413,7 +2414,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
 
         startRealtimeStreamingIfEnabled()
-        if transcriptionEngine == .parakeet {
+        startIncrementalTranscriptionIfEnabled()
+        if transcriptionEngine == .parakeet || LocalParakeetEngine.isModelDownloaded {
             // Despierta Parakeet mientras hablas para que al terminar responda enseguida.
             LocalParakeetEngine.shared.prewarm()
         }
@@ -2742,12 +2744,26 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// Dictados en los que vale la pena adelantar la limpieza con Parakeet: en la nube,
+    /// cortos (en los largos Parakeet se equivoca más) y con cuota de tokens de sobra.
+    static let parakeetAssistMaximumSeconds = 25.0
+
+    private static func canUseParakeetAssist(
+        engine: TranscriptionEngine,
+        intent: SessionIntent,
+        recordedSeconds: Double
+    ) -> Bool {
+        guard engine == .cloud, case .dictation = intent, recordedSeconds <= parakeetAssistMaximumSeconds else { return false }
+        return LocalParakeetEngine.isModelDownloaded && CleanupTokenBudget.hasRoomForExtraCleanup()
+    }
+
     /// Await the realtime WebSocket's final transcript. If it errors out (or
     /// was never started) fall back to the file-based POST so the user still
     /// gets a transcript. Runs the realtime commit and file upload in that
     /// strict order to avoid paying for both when realtime succeeds.
     private static func resolveRawTranscript(
         realtimeService: RealtimeTranscriptionService?,
+        incrementalTranscriber: IncrementalTranscriber?,
         fileService: TranscriptionService,
         fileURL: URL
     ) async throws -> String {
@@ -2765,6 +2781,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 try Task.checkCancellation()
                 return try await fileService.transcribe(fileURL: fileURL)
             }
+        }
+        if let incrementalTranscriber {
+            return try await incrementalTranscriber.finish(recordingURL: fileURL)
         }
         return try await fileService.transcribe(fileURL: fileURL)
     }
@@ -2812,7 +2831,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let timingStart = ContinuousClock.now
         audioRecorder.stopRecording { [weak self] fileURL in
             guard let self else { return }
+            let activeIncremental = self.incrementalTranscriber
+            self.incrementalTranscriber = nil
+            self.audioRecorder.onRecordedSamples = nil
             guard let fileURL else {
+                activeIncremental?.cancel()
                 self.isTranscribing = false
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
@@ -2824,6 +2847,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
             }
 
             guard self.isTranscribing else {
+                activeIncremental?.cancel()
                 self.tearDownRealtimeService()
                 self.audioRecorder.cleanup()
                 self.refreshAvailableMicrophonesIfNeeded()
@@ -2854,6 +2878,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 }
                 self.transcribingAudioFileName = nil
                 activeRealtime?.cancel()
+                activeIncremental?.cancel()
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
                 self.refreshAvailableMicrophonesIfNeeded()
@@ -2862,11 +2887,46 @@ final class AppState: ObservableObject, @unchecked Sendable {
             self.transcriptionTask = Task {
                 defer {
                     activeRealtime?.cancel()
+                    activeIncremental?.cancel()
                 }
                 do {
                     let transcriptionService = try self.makeTranscriptionService()
+                    let contextTask = Task { () -> AppContext in
+                        if let sessionContext { return sessionContext }
+                        if let inFlightContext = await inFlightContextTask?.value { return inFlightContext }
+                        return self.fallbackContextAtStop()
+                    }
+                    // Parakeet transcribe en el Mac en ~50 ms: se empieza a limpiar ese texto
+                    // mientras Whisper responde, y se usa si Whisper dice las mismas palabras.
+                    let useAssist = activeRealtime == nil && Self.canUseParakeetAssist(
+                        engine: self.transcriptionEngine,
+                        intent: sessionIntent,
+                        recordedSeconds: recordedSeconds
+                    )
+                    let assistText = Task<String?, Never> {
+                        useAssist ? await LocalParakeetEngine.shared.transcribeIfReady(fileURL: transcriptionFileURL) : nil
+                    }
+                    let assistCleanup = Task { () -> (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)? in
+                        guard let text = await assistText.value, !text.isEmpty else { return nil }
+                        let parsed = Self.parseTranscriptCommands(
+                            from: text,
+                            pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
+                        )
+                        return await self.processTranscript(
+                            parsed.transcript,
+                            intent: sessionIntent,
+                            context: await contextTask.value,
+                            postProcessingService: postProcessingService,
+                            customVocabulary: self.customVocabulary,
+                            customSystemPrompt: self.customSystemPrompt,
+                            outputLanguage: self.outputLanguage,
+                            dictationLanguage: Self.dictationLanguageName(for: self.transcriptionLanguage),
+                            preserveExactWording: self.preserveExactWording
+                        )
+                    }
                     async let transcript = Self.resolveRawTranscript(
                         realtimeService: activeRealtime,
+                        incrementalTranscriber: activeIncremental,
                         fileService: transcriptionService,
                         fileURL: transcriptionFileURL
                     )
@@ -2888,30 +2948,34 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         }
                     }
                     let timingContextStart = ContinuousClock.now
-                    let appContext: AppContext
-                    if let sessionContext {
-                        appContext = sessionContext
-                    } else if let inFlightContext = await inFlightContextTask?.value {
-                        appContext = inFlightContext
-                    } else {
-                        appContext = self.fallbackContextAtStop()
-                    }
+                    let appContext = await contextTask.value
                     let timingContextEnd = ContinuousClock.now
                     try Task.checkCancellation()
                     await MainActor.run { [weak self] in
                         self?.debugStatusMessage = "Running post-processing"
                     }
-                    let result = await self.processTranscript(
-                        parsedTranscript.transcript,
-                        intent: sessionIntent,
-                        context: appContext,
-                        postProcessingService: postProcessingService,
-                        customVocabulary: self.customVocabulary,
-                        customSystemPrompt: self.customSystemPrompt,
-                        outputLanguage: self.outputLanguage,
-                        dictationLanguage: Self.dictationLanguageName(for: self.transcriptionLanguage),
-                        preserveExactWording: self.preserveExactWording
-                    )
+                    let result: (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)
+                    let assisted: Bool
+                    if let assistTranscript = await assistText.value,
+                       TranscriptWords.same(assistTranscript, rawTranscript),
+                       let assistResult = await assistCleanup.value {
+                        result = assistResult
+                        assisted = true
+                    } else {
+                        assistCleanup.cancel()
+                        assisted = false
+                        result = await self.processTranscript(
+                            parsedTranscript.transcript,
+                            intent: sessionIntent,
+                            context: appContext,
+                            postProcessingService: postProcessingService,
+                            customVocabulary: self.customVocabulary,
+                            customSystemPrompt: self.customSystemPrompt,
+                            outputLanguage: self.outputLanguage,
+                            dictationLanguage: Self.dictationLanguageName(for: self.transcriptionLanguage),
+                            preserveExactWording: self.preserveExactWording
+                        )
+                    }
                     try Task.checkCancellation()
 
                     let timingDone = ContinuousClock.now
@@ -2920,7 +2984,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         app: appContext.appName,
                         audioSeconds: recordedSeconds,
                         words: parsedTranscript.transcript.split(whereSeparator: { $0.isWhitespace }).count,
-                        transcriptionModel: transcriptionService.transcriptionModel,
+                        transcriptionModel: transcriptionService.transcriptionModel + (assisted ? "+parakeet" : ""),
                         cleanupModel: DictationTimingLog.model(fromDebugPrompt: result.prompt),
                         transcription: timingStart.duration(to: timingTranscribed),
                         contextWait: timingContextStart.duration(to: timingContextEnd),
@@ -3165,6 +3229,20 @@ final class AppState: ObservableObject, @unchecked Sendable {
         audioRecorder.onPCM16Samples = nil
         realtimeService?.cancel()
         realtimeService = nil
+        audioRecorder.onRecordedSamples = nil
+        incrementalTranscriber?.cancel()
+        incrementalTranscriber = nil
+    }
+
+    /// En la nube, transcribe por trozos mientras se habla para que al soltar solo quede el final.
+    private func startIncrementalTranscriptionIfEnabled() {
+        guard transcriptionEngine == .cloud, realtimeService == nil,
+              let service = try? makeTranscriptionService() else { return }
+        let transcriber = IncrementalTranscriber(service: service)
+        incrementalTranscriber = transcriber
+        audioRecorder.onRecordedSamples = { [weak transcriber] samples in
+            transcriber?.append(samples)
+        }
     }
 
     private func startContextCapture() {

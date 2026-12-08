@@ -571,10 +571,15 @@ Model: \(model)
 
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
-        let (data, response) = try await transport(request)
+        let transport = transport
+        let sentRequest = request
+        let (data, response) = try await HedgedRequest.run(after: Self.hedgeDelay(transcript: transcript), isUsable: { HedgedRequest.isUsableHTTPResponse($0) }) {
+            try await transport(sentRequest)
+        }
         guard let httpResponse = response as? HTTPURLResponse else {
             throw PostProcessingError.invalidResponse("No HTTP response")
         }
+        CleanupTokenBudget.record(httpResponse)
 
         guard httpResponse.statusCode == 200 else {
             // For 429 responses, read how long the model is rate-limited from the headers so
@@ -751,6 +756,12 @@ Model: \(model)
     /// examples over the "No translation" rule. Nothing is detected from the
     /// transcript, so Auto-detect adds nothing, and neither does English, whose
     /// dictation already matches the examples.
+    /// Cuándo repetir una limpieza que tarda: solo en los atascos (0,9 s de base y 5 ms
+    /// por palabra), porque cada limpieza gasta mucha cuota de tokens por minuto.
+    static func hedgeDelay(transcript: String) -> TimeInterval {
+        0.9 + 0.005 * Double(transcript.split(whereSeparator: { $0.isWhitespace }).count)
+    }
+
     static func cleanupSystemPrompt(
         customSystemPrompt: String,
         outputLanguage: String,
@@ -926,5 +937,27 @@ Model: \(model)
 
         guard !terms.isEmpty else { return "" }
         return terms.joined(separator: ", ")
+    }
+}
+
+/// Tokens por minuto que le quedan a la limpieza según la última respuesta de Groq
+/// (`x-ratelimit-remaining-tokens`). El plan gratuito da 8000 por minuto y cada
+/// limpieza gasta unos 1000, así que una limpieza de más solo se lanza si sobran.
+enum CleanupTokenBudget {
+    static let minimumRemainingForExtraCleanup = 3_000
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var last: (remaining: Int, at: Date)?
+
+    static func record(_ response: HTTPURLResponse, now: Date = Date()) {
+        guard let text = response.value(forHTTPHeaderField: "x-ratelimit-remaining-tokens"),
+              let remaining = Int(text) else { return }
+        lock.withLock { last = (remaining, now) }
+    }
+
+    static func hasRoomForExtraCleanup(now: Date = Date()) -> Bool {
+        lock.withLock {
+            guard let last, now.timeIntervalSince(last.at) < 60 else { return true }
+            return last.remaining >= minimumRemainingForExtraCleanup
+        }
     }
 }

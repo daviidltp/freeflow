@@ -267,3 +267,45 @@ enum LLMAPITransport {
             .send(request, body: bodyData, session: session)
     }
 }
+
+/// Si una petición tarda más de lo normal (Groq a veces la deja en cola), lanza otra
+/// igual y se queda con la primera respuesta útil. Una respuesta no útil (un 429 o un
+/// 5xx) o un error de red solo se devuelven si la otra tampoco sirve.
+enum HedgedRequest {
+    static func run<T: Sendable>(
+        after delay: TimeInterval,
+        isUsable: @escaping @Sendable (T) -> Bool = { _ in true },
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+                return try await operation()
+            }
+            var firstError: Error?
+            var unusable: T?
+            while true {
+                do {
+                    guard let value = try await group.next() else { break }
+                    if isUsable(value) {
+                        group.cancelAll()
+                        return value
+                    }
+                    if unusable == nil { unusable = value }
+                } catch {
+                    if firstError == nil { firstError = error }
+                    try Task.checkCancellation()
+                }
+            }
+            if let unusable { return unusable }
+            throw firstError ?? CancellationError()
+        }
+    }
+
+    /// Útil: cualquier respuesta HTTP salvo límite de uso o fallo del servidor.
+    static func isUsableHTTPResponse(_ result: (Data, URLResponse)) -> Bool {
+        guard let status = (result.1 as? HTTPURLResponse)?.statusCode else { return false }
+        return status != 429 && status < 500
+    }
+}

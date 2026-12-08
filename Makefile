@@ -39,6 +39,7 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/TranscriptTextCore.swift \
 	Sources/TemperatureCapabilityCache.swift \
 	Sources/TranscriptionService.swift \
+	Sources/IncrementalTranscription.swift \
 	Sources/LocalParakeetEngine.swift \
 	Sources/UpdateManager.swift \
 	Sources/ShortcutCore/DictationShortcutSessionController.swift \

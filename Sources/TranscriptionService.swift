@@ -122,8 +122,28 @@ class TranscriptionService {
         }
     }
 
+    /// Límite de Groq para el `prompt` de transcripción.
+    static let maximumPromptCharacters = 896
+    /// Cuánto texto previo se pasa como pista al transcribir por trozos.
+    static let maximumPreviousTextCharacters = 200
+
+    /// Pista para un trozo: el glosario y el final de lo ya transcrito, como hace
+    /// Whisper entre ventanas, sin pasar del límite del proveedor.
+    static func prompt(vocabulary: String?, previousText: String?) -> String? {
+        let vocabulary = vocabulary?.isEmpty == false ? vocabulary : nil
+        let previous = (previousText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let room = min(maximumPreviousTextCharacters, maximumPromptCharacters - (vocabulary.map { $0.count + 1 } ?? 0))
+        guard !previous.isEmpty, room > 0 else { return vocabulary }
+        var tail = String(previous.suffix(room))
+        if tail.count < previous.count, let space = tail.firstIndex(of: " ") {
+            tail = String(tail[tail.index(after: space)...])
+        }
+        guard !tail.isEmpty else { return vocabulary }
+        return vocabulary.map { $0 + " " + tail } ?? tail
+    }
+
     // Upload audio file, submit for transcription, poll until done, return text
-    func transcribe(fileURL: URL) async throws -> String {
+    func transcribe(fileURL: URL, previousText: String? = nil) async throws -> String {
         guard !Task.isCancelled else {
             throw CancellationError()
         }
@@ -144,7 +164,7 @@ class TranscriptionService {
                         guard let self else {
                             throw TranscriptionError.transcriptionFailed("Transcription service deallocated")
                         }
-                        let result = try await self.transcribeAudio(fileURL: fileURL)
+                        let result = try await self.transcribeAudio(fileURL: fileURL, previousText: previousText)
                         raceState.finish(.success(result))
                     } catch {
                         raceState.finish(.failure(Self.transcriptionTimeoutErrorIfNeeded(
@@ -172,12 +192,13 @@ class TranscriptionService {
     }
 
     // Send audio file for transcription and return text
-    private func transcribeAudio(fileURL: URL) async throws -> String {
-        let first = try await transcribeAudioWithURLSession(fileURL: fileURL, vocabularyPrompt: vocabularyPrompt)
-        guard let vocabularyPrompt else { return first.text }
-        // Whisper a veces repite la pista de vocabulario ("Glosario: Claude, Codex…") en vez de
+    private func transcribeAudio(fileURL: URL, previousText: String?) async throws -> String {
+        let prompt = Self.prompt(vocabulary: vocabularyPrompt, previousText: previousText)
+        let first = try await transcribeAudioWithURLSession(fileURL: fileURL, vocabularyPrompt: prompt)
+        guard let prompt else { return first.text }
+        // Whisper a veces repite la pista (glosario o texto anterior) en vez de
         // transcribir. Si pasa, se vuelve a pedir sin la pista.
-        if Self.looksLikePromptEcho(first.text, prompt: vocabularyPrompt) {
+        if Self.looksLikePromptEcho(first.text, prompt: prompt) {
             os_log(.info, log: transcriptionLog, "transcript looks like an echo of the vocabulary prompt; retrying without it")
             return try await transcribeAudioWithURLSession(fileURL: fileURL, vocabularyPrompt: nil).text
         }
@@ -191,6 +212,12 @@ class TranscriptionService {
             return Self.preferredTranscript(original: first.text, retry: retry.text)
         }
         return first.text
+    }
+
+    /// Cuándo repetir una transcripción que tarda: algo más de lo que suele tardar en
+    /// tus dictados para esa duración (0,4 s de base y 20 ms por segundo de audio).
+    static func hedgeDelay(audioBytes: Int) -> TimeInterval {
+        0.4 + 0.02 * Double(audioBytes) / 32_000
     }
 
     /// Entre la transcripción original y la repetida sin pista, la que conserva más palabras.
@@ -248,7 +275,10 @@ class TranscriptionService {
         )
 
         do {
-            let (data, response) = try await LLMAPITransport.upload(for: request, from: body)
+            let request = request
+            let (data, response) = try await HedgedRequest.run(after: Self.hedgeDelay(audioBytes: audioData.count), isUsable: { HedgedRequest.isUsableHTTPResponse($0) }) {
+                try await LLMAPITransport.upload(for: request, from: body)
+            }
             return try validateTranscriptionResponse(data: data, response: response, fileURL: fileURL)
         } catch {
             let nsError = error as NSError
