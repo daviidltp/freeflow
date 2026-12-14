@@ -270,3 +270,42 @@ final class LocalParakeetEngine: ObservableObject, @unchecked Sendable {
         DispatchQueue.main.async { self.status = newState }
     }
 }
+
+/// Si la nube falla al transcribir (cuota agotada, sin red, servidor caído…), Parakeet
+/// transcribe el mismo audio en el Mac para no perder el dictado.
+enum LocalTranscriptionFallback {
+    struct Result: Equatable {
+        let text: String
+        /// Error de la nube cuando el texto viene de Parakeet; nil si respondió la nube.
+        let cloudFailure: String?
+    }
+
+    /// Solo con la nube elegida y el modelo ya descargado: no se descargan 600 MB a mitad de un dictado.
+    static func isAvailable(engine: TranscriptionEngine, modelDownloaded: Bool) -> Bool {
+        engine == .cloud && modelDownloaded
+    }
+
+    /// Si Parakeet también falla, se devuelve el error de la nube, que es el que explica el problema.
+    static func transcribe(
+        isAvailable: Bool,
+        cloud: () async throws -> String,
+        local: () async throws -> String
+    ) async throws -> Result {
+        do {
+            return Result(text: try await cloud(), cloudFailure: nil)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            guard isAvailable else { throw error }
+            let cloudError = error
+            do {
+                return Result(text: try await local(), cloudFailure: cloudError.localizedDescription)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw cloudError
+            }
+        }
+    }
+}

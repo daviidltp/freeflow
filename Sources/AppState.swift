@@ -1318,7 +1318,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
         Task {
             do {
                 let transcriptionService = try makeTranscriptionService()
-                let rawTranscript = try await transcriptionService.transcribe(fileURL: audioURL)
+                let transcriptResult = try await LocalTranscriptionFallback.transcribe(
+                    isAvailable: LocalTranscriptionFallback.isAvailable(
+                        engine: self.transcriptionEngine,
+                        modelDownloaded: LocalParakeetEngine.isModelDownloaded
+                    ),
+                    cloud: { try await transcriptionService.transcribe(fileURL: audioURL) },
+                    local: { try await LocalParakeetEngine.shared.transcribe(fileURL: audioURL) }
+                )
+                let rawTranscript = transcriptResult.text
                 let parsedTranscript = Self.parseTranscriptCommands(
                     from: rawTranscript,
                     pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
@@ -1343,10 +1351,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     preserveExactWording: self.preserveExactWording
                 )
                 finalTranscript = result.finalTranscript
-                processingStatus = Self.statusMessage(
-                    for: result.outcome,
-                    parsedTranscript: parsedTranscript,
-                    isRetry: true
+                processingStatus = Self.localFallbackStatus(
+                    Self.statusMessage(
+                        for: result.outcome,
+                        parsedTranscript: parsedTranscript,
+                        isRetry: true
+                    ),
+                    cloudFailure: transcriptResult.cloudFailure
                 )
                 postProcessingPrompt = result.prompt
 
@@ -2596,6 +2607,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
         return "\(status); detected press enter command"
     }
 
+    /// Deja constancia en el historial de que el texto salió de Parakeet porque la nube falló.
+    private static func localFallbackStatus(_ status: String, cloudFailure: String?) -> String {
+        guard let cloudFailure else { return status }
+        return "Transcribed on this Mac with Parakeet (cloud failed: \(cloudFailure)); \(status)"
+    }
+
     func playAlertSound(named name: String) {
         guard alertSoundsEnabled else { return }
 
@@ -2924,13 +2941,25 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             preserveExactWording: self.preserveExactWording
                         )
                     }
-                    async let transcript = Self.resolveRawTranscript(
-                        realtimeService: activeRealtime,
-                        incrementalTranscriber: activeIncremental,
-                        fileService: transcriptionService,
-                        fileURL: transcriptionFileURL
+                    let transcriptResult = try await LocalTranscriptionFallback.transcribe(
+                        isAvailable: LocalTranscriptionFallback.isAvailable(
+                            engine: self.transcriptionEngine,
+                            modelDownloaded: LocalParakeetEngine.isModelDownloaded
+                        ),
+                        cloud: {
+                            try await Self.resolveRawTranscript(
+                                realtimeService: activeRealtime,
+                                incrementalTranscriber: activeIncremental,
+                                fileService: transcriptionService,
+                                fileURL: transcriptionFileURL
+                            )
+                        },
+                        local: {
+                            try await LocalParakeetEngine.shared.transcribe(fileURL: transcriptionFileURL)
+                        }
                     )
-                    let rawTranscript = try await transcript
+                    let rawTranscript = transcriptResult.text
+                    let transcribedLocally = transcriptResult.cloudFailure != nil
                     let timingTranscribed = ContinuousClock.now
                     let parsedTranscript = Self.parseTranscriptCommands(
                         from: rawTranscript,
@@ -2984,7 +3013,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         app: appContext.appName,
                         audioSeconds: recordedSeconds,
                         words: parsedTranscript.transcript.split(whereSeparator: { $0.isWhitespace }).count,
-                        transcriptionModel: transcriptionService.transcriptionModel + (assisted ? "+parakeet" : ""),
+                        transcriptionModel: transcribedLocally
+                            ? TranscriptionEngine.parakeetModelName
+                            : transcriptionService.transcriptionModel + (assisted ? "+parakeet" : ""),
                         cleanupModel: DictationTimingLog.model(fromDebugPrompt: result.prompt),
                         transcription: timingStart.duration(to: timingTranscribed),
                         contextWait: timingContextStart.duration(to: timingContextEnd),
@@ -3004,9 +3035,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.lastContextLLMPrompt = appContext.contextPrompt ?? ""
                         let trimmedRawTranscript = parsedTranscript.transcript
                         let trimmedFinalTranscript = result.finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let processingStatus = Self.statusMessage(
-                            for: result.outcome,
-                            parsedTranscript: parsedTranscript
+                        let processingStatus = Self.localFallbackStatus(
+                            Self.statusMessage(
+                                for: result.outcome,
+                                parsedTranscript: parsedTranscript
+                            ),
+                            cloudFailure: transcriptResult.cloudFailure
                         )
                         self.lastPostProcessingPrompt = result.prompt
                         self.lastRawTranscript = trimmedRawTranscript
