@@ -21,6 +21,7 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/AppTextInsertionTarget.swift \
 	Sources/AudioUploadCompressor.swift \
 	Sources/ContextInferenceFailure.swift \
+	Sources/DeepgramRealtimeService.swift \
 	Sources/DictationStats.swift \
 	Sources/GroqDirectTransport.swift \
 	Sources/GroqUsage.swift \

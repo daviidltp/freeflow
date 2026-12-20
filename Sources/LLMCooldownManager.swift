@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Tracks per-model rate-limit cooldowns so subsequent requests skip a rate-limited model
 /// instead of sending a doomed request and paying an extra round-trip.
@@ -20,29 +21,33 @@ actor LLMCooldownManager {
     /// `dailyLimitThreshold` so it stays in memory and lets the next call re-probe soon.
     private static let defaultReprobeCooldownSeconds: TimeInterval = 60
 
-    /// In-memory store for short-lived minute-level cooldowns.
-    private var cooldowns: [String: Date] = [:]
+    /// In-memory store for short-lived minute-level cooldowns (thread-safe for synchronous checks).
+    private let inMemoryCooldowns = OSAllocatedUnfairLock<[String: Date]>(initialState: [:])
+
+    /// Synchronous cooldown check covering both in-memory (minute-level) and persisted (daily) cooldowns.
+    nonisolated func isInCooldownSync(_ model: String) -> Bool {
+        let now = Date()
+        let inMemoryHit = inMemoryCooldowns.withLock { map -> Bool in
+            guard let until = map[model] else { return false }
+            if now < until { return true }
+            map.removeValue(forKey: model)
+            return false
+        }
+        if inMemoryHit { return true }
+        let timestamp = UserDefaults.standard.double(forKey: Self.udKey(for: model))
+        if timestamp > 0 {
+            if now < Date(timeIntervalSince1970: timestamp) {
+                return true
+            }
+            UserDefaults.standard.removeObject(forKey: Self.udKey(for: model))
+        }
+        return false
+    }
 
     /// Returns true if the given model is currently blocked by a rate-limit cooldown.
     /// Checks both in-memory (minute-level) and UserDefaults (daily-level) stores.
     func isInCooldown(_ model: String) -> Bool {
-        let now = Date()
-
-        // Check in-memory store first — minute-level limits live here.
-        if let until = cooldowns[model] {
-            if now < until { return true }
-            // Entry expired; remove it to keep the dictionary clean.
-            cooldowns.removeValue(forKey: model)
-        }
-
-        // Check UserDefaults for persisted daily-limit entries.
-        if let until = persistedExpiry(for: model) {
-            if now < until { return true }
-            // Entry expired; remove it from UserDefaults.
-            clearPersistedExpiry(for: model)
-        }
-
-        return false
+        isInCooldownSync(model)
     }
 
     /// Registers a cooldown for a model using the retry-after duration from the API 429 response.
@@ -56,7 +61,7 @@ actor LLMCooldownManager {
             persistExpiry(expiryDate, for: model)
         } else {
             // Minute-level limit: keep in memory only; it will expire within minutes.
-            cooldowns[model] = expiryDate
+            inMemoryCooldowns.withLock { $0[model] = expiryDate }
         }
     }
 

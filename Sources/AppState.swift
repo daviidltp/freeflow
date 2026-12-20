@@ -662,6 +662,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var pendingShortcutStartTask: Task<Void, Never>?
     private var pendingShortcutStartMode: RecordingTriggerMode?
     private var realtimeService: RealtimeTranscriptionService?
+    private var deepgramRealtimeService: DeepgramRealtimeService?
     private var incrementalTranscriber: IncrementalTranscriber?
     private var automaticTerminationDisabled = false
     private var activeAudioInterruption: ActiveAudioInterruption?
@@ -2791,31 +2792,64 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// was never started) fall back to the file-based POST so the user still
     /// gets a transcript. Runs the realtime commit and file upload in that
     /// strict order to avoid paying for both when realtime succeeds.
+    private struct ResolvedTranscript {
+        let text: String
+        let usedDeepgramStream: Bool
+    }
+
     private static func resolveRawTranscript(
         realtimeService: RealtimeTranscriptionService?,
+        deepgramRealtimeService: DeepgramRealtimeService?,
         incrementalTranscriber: IncrementalTranscriber?,
         fileService: TranscriptionService,
         fileURL: URL
-    ) async throws -> String {
-        if let realtimeService {
+    ) async throws -> ResolvedTranscript {
+        if let deepgramRealtimeService {
+            var streamedText: String?
             do {
                 try Task.checkCancellation()
-                return try await withTaskCancellationHandler {
-                    try await realtimeService.commitAndAwaitFinal()
+                streamedText = try await withTaskCancellationHandler {
+                    try await deepgramRealtimeService.finalizeAndAwaitTranscript()
                 } onCancel: {
-                    realtimeService.cancel()
+                    deepgramRealtimeService.cancel()
                 }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
-                return try await fileService.transcribe(fileURL: fileURL)
+                os_log(.info, log: recordingLog, "Deepgram realtime stream fell back to REST upload")
+            }
+
+            if let streamedText, !streamedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return ResolvedTranscript(text: streamedText, usedDeepgramStream: true)
+            }
+            if streamedText != nil,
+               let payload = try? AudioUploadCompressor.preparePayload(fileURL: fileURL, compressToM4A: false),
+               !payload.hasSpeech {
+                return ResolvedTranscript(text: "", usedDeepgramStream: true)
+            }
+            return ResolvedTranscript(text: try await fileService.transcribe(fileURL: fileURL), usedDeepgramStream: false)
+        }
+        if let realtimeService {
+            do {
+                try Task.checkCancellation()
+                let text = try await withTaskCancellationHandler {
+                    try await realtimeService.commitAndAwaitFinal()
+                } onCancel: {
+                    realtimeService.cancel()
+                }
+                return ResolvedTranscript(text: text, usedDeepgramStream: false)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                return ResolvedTranscript(text: try await fileService.transcribe(fileURL: fileURL), usedDeepgramStream: false)
             }
         }
         if let incrementalTranscriber {
-            return try await incrementalTranscriber.finish(recordingURL: fileURL)
+            return ResolvedTranscript(text: try await incrementalTranscriber.finish(recordingURL: fileURL), usedDeepgramStream: false)
         }
-        return try await fileService.transcribe(fileURL: fileURL)
+        return ResolvedTranscript(text: try await fileService.transcribe(fileURL: fileURL), usedDeepgramStream: false)
     }
 
     private func stopAndTranscribe() {
@@ -2863,9 +2897,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
             guard let self else { return }
             let activeIncremental = self.incrementalTranscriber
             self.incrementalTranscriber = nil
+            let activeDeepgramRealtime = self.deepgramRealtimeService
+            self.deepgramRealtimeService = nil
             self.audioRecorder.onRecordedSamples = nil
             guard let fileURL else {
                 activeIncremental?.cancel()
+                activeDeepgramRealtime?.cancel()
                 self.isTranscribing = false
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
@@ -2878,6 +2915,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
             guard self.isTranscribing else {
                 activeIncremental?.cancel()
+                activeDeepgramRealtime?.cancel()
                 self.tearDownRealtimeService()
                 self.audioRecorder.cleanup()
                 self.refreshAvailableMicrophonesIfNeeded()
@@ -2908,6 +2946,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 }
                 self.transcribingAudioFileName = nil
                 activeRealtime?.cancel()
+                activeDeepgramRealtime?.cancel()
                 activeIncremental?.cancel()
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
@@ -2917,6 +2956,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
             self.transcriptionTask = Task {
                 defer {
                     activeRealtime?.cancel()
+                    activeDeepgramRealtime?.cancel()
                     activeIncremental?.cancel()
                 }
                 do {
@@ -2928,7 +2968,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     }
                     // Parakeet transcribe en el Mac en ~50 ms: se empieza a limpiar ese texto
                     // mientras Whisper responde, y se usa si Whisper dice las mismas palabras.
-                    let useAssist = activeRealtime == nil && Self.canUseParakeetAssist(
+                    let useAssist = activeRealtime == nil && activeDeepgramRealtime == nil && Self.canUseParakeetAssist(
                         engine: self.transcriptionEngine,
                         intent: sessionIntent,
                         recordedSeconds: recordedSeconds
@@ -2954,18 +2994,22 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             preserveExactWording: self.preserveExactWording
                         )
                     }
+                    var usedDeepgramStream = false
                     let transcriptResult = try await LocalTranscriptionFallback.transcribe(
                         isAvailable: LocalTranscriptionFallback.isAvailable(
                             engine: self.transcriptionEngine,
                             modelDownloaded: LocalParakeetEngine.isModelDownloaded
                         ),
                         cloud: {
-                            try await Self.resolveRawTranscript(
+                            let resolved = try await Self.resolveRawTranscript(
                                 realtimeService: activeRealtime,
+                                deepgramRealtimeService: activeDeepgramRealtime,
                                 incrementalTranscriber: activeIncremental,
                                 fileService: transcriptionService,
                                 fileURL: transcriptionFileURL
                             )
+                            usedDeepgramStream = resolved.usedDeepgramStream
+                            return resolved.text
                         },
                         local: {
                             try await LocalParakeetEngine.shared.transcribe(fileURL: transcriptionFileURL)
@@ -3028,7 +3072,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         words: parsedTranscript.transcript.split(whereSeparator: { $0.isWhitespace }).count,
                         transcriptionModel: transcribedLocally
                             ? TranscriptionEngine.parakeetModelName
-                            : (activeIncremental?.effectiveTranscriptionModel ?? transcriptionService.effectiveTranscriptionModel) + (assisted ? "+parakeet" : ""),
+                            : (usedDeepgramStream
+                                ? "\(activeDeepgramRealtime?.effectiveModel ?? transcriptionService.effectiveTranscriptionModel)+stream"
+                                : (activeIncremental?.effectiveTranscriptionModel ?? transcriptionService.effectiveTranscriptionModel)) + (assisted ? "+parakeet" : ""),
                         cleanupModel: DictationTimingLog.model(fromDebugPrompt: result.prompt),
                         transcription: timingStart.duration(to: timingTranscribed),
                         contextWait: timingContextStart.duration(to: timingContextEnd),
@@ -3245,17 +3291,46 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     private func startRealtimeStreamingIfEnabled() {
-        // La transcripción en tiempo real es solo para la nube.
+        // La transcripción en tiempo real es solo para la nube y respeta realtimeStreamingEnabled.
         guard realtimeStreamingEnabled, transcriptionEngine == .cloud else { return }
         let trimmedBase = resolvedTranscriptionBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedBase.isEmpty else {
             os_log(.info, log: recordingLog, "realtime streaming requested but base URL is empty — skipping")
             return
         }
+        let host = URL(string: trimmedBase)?.host
+        let txKey = resolvedTranscriptionAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if TranscriptionService.isDeepgramHost(host) {
+            guard !txKey.isEmpty else { return }
+            let effectiveModel = TranscriptionService.effectiveModel(for: transcriptionModel, host: host)
+            let cooldownKey = TranscriptionService.cooldownKey(model: effectiveModel, host: host)
+            if LLMCooldownManager.shared.isInCooldownSync(cooldownKey) {
+                os_log(.info, log: recordingLog, "Deepgram model in cooldown — skipping realtime stream")
+                return
+            }
+            let service = DeepgramRealtimeService(config: .init(
+                baseURL: trimmedBase,
+                apiKey: txKey,
+                model: transcriptionModel,
+                language: resolvedTranscriptionLanguage,
+                vocabularyPrompt: VocabularyReplacements.transcriptionPrompt(fromVocabulary: customVocabulary)
+            ))
+            do {
+                try service.start()
+                deepgramRealtimeService = service
+                audioRecorder.onRecordedSamples = { [weak service] samples in
+                    service?.appendPCM16(samples)
+                }
+            } catch {
+                os_log(.error, log: recordingLog, "Deepgram realtime stream start failed; falling back to batch")
+            }
+            return
+        }
+
         let model = realtimeStreamingModel.trimmingCharacters(in: .whitespacesAndNewlines)
         let config = RealtimeTranscriptionService.Configuration(
             baseURL: trimmedBase,
-            apiKey: resolvedTranscriptionAPIKey,
+            apiKey: txKey,
             model: model,
             language: resolvedTranscriptionLanguage
         )
@@ -3277,13 +3352,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
         realtimeService?.cancel()
         realtimeService = nil
         audioRecorder.onRecordedSamples = nil
+        deepgramRealtimeService?.cancel()
+        deepgramRealtimeService = nil
         incrementalTranscriber?.cancel()
         incrementalTranscriber = nil
     }
 
-    /// En la nube, transcribe por trozos mientras se habla para que al soltar solo quede el final.
+    /// En la nube (sin streaming activo), transcribe por trozos mientras se habla para que al soltar solo quede el final.
     private func startIncrementalTranscriptionIfEnabled() {
-        guard transcriptionEngine == .cloud, realtimeService == nil,
+        guard transcriptionEngine == .cloud, realtimeService == nil, deepgramRealtimeService == nil,
               let service = try? makeTranscriptionService() else { return }
         let transcriber = IncrementalTranscriber(service: service)
         incrementalTranscriber = transcriber
