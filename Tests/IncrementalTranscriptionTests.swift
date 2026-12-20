@@ -59,21 +59,38 @@ enum IncrementalTranscriptionTests {
 
         // Un 429 rápido de la repetida no le gana a la primera, que sí responde bien.
         let limited = Counter()
-        let preferred = try? await HedgedRequest.run(after: 0.05, isUsable: { $0 == 1 }) { () async throws -> Int in
+        let preferred = try? await HedgedRequest.run(
+            after: 0.05,
+            isUsable: { $0 == 1 },
+            shouldStopBeforeHedge: { $0 == 2 }
+        ) { () async throws -> Int in
             let attempt = limited.next()
             if attempt == 1 { try await Task.sleep(nanoseconds: 200_000_000) }
             return attempt
         }
         TestSupport.expectEqual(preferred, 1)
+
+        // Un 429 rápido de la primera ANTES de lanzar la repetida aborta la espera al instante.
+        let rateLimitedFirst = Counter()
+        let immediate = try? await HedgedRequest.run(
+            after: 1.0,
+            isUsable: { $0 == 200 },
+            shouldStopBeforeHedge: { $0 == 429 }
+        ) { () async throws -> Int in
+            _ = rateLimitedFirst.next()
+            return 429
+        }
+        TestSupport.expectEqual(immediate, 429)
+        TestSupport.expectEqual(rateLimitedFirst.count, 1)
     }
 
     static func run() {
-        // Corta en mitad de la pausa, solo cuando el trozo ya pasa de 15 s.
-        TestSupport.expectEqual(cuts(speech(16) + silence(1) + speech(5)), [Int(16.3 * Double(rate))])
-        TestSupport.expectEqual(cuts(speech(10) + silence(1) + speech(10)), [])
+        // Corta en mitad de la pausa, solo cuando el trozo ya pasa de 25 s y la pausa es >= 0.5 s.
+        TestSupport.expectEqual(cuts(speech(26) + silence(0.8) + speech(5)), [Int(26.26 * Double(rate))])
+        TestSupport.expectEqual(cuts(speech(15) + silence(1) + speech(10)), [])
         // Sin pausas no se corta nunca: no se parte ninguna palabra.
         TestSupport.expectEqual(cuts(speech(40)), [])
-        TestSupport.expectEqual(cuts(speech(16) + silence(0.4) + speech(5)), [])
+        TestSupport.expectEqual(cuts(speech(26) + silence(0.3) + speech(5)), [])
 
         // Misma transcripción si coinciden las palabras, aunque cambien mayúsculas y puntuación.
         TestSupport.expect(TranscriptWords.same("Hola, ¿qué tal me escuchas?", "Hola ¿Qué tal me escuchas"), "same words")
@@ -93,16 +110,65 @@ enum IncrementalTranscriptionTests {
         CleanupTokenBudget.record(response(remaining: 7_000), now: now)
         TestSupport.expect(CleanupTokenBudget.hasRoomForExtraCleanup(now: now), "plenty of budget")
 
-        // Cuándo se repite una petición lenta.
-        TestSupport.expectApproximatelyEqual(TranscriptionService.hedgeDelay(audioBytes: 10 * 32_000), 0.6)
-        TestSupport.expectApproximatelyEqual(PostProcessingService.hedgeDelay(transcript: "uno dos tres cuatro"), 0.92)
+        // Cuándo se repite una petición lenta (solo ante atascos reales para ahorrar cuota).
+        TestSupport.expectApproximatelyEqual(TranscriptionService.hedgeDelay(audioSeconds: 10), 1.4)
+        TestSupport.expectApproximatelyEqual(TranscriptionService.hedgeDelay(audioBytes: 10 * 32_000), 1.4)
+        TestSupport.expectApproximatelyEqual(PostProcessingService.hedgeDelay(transcript: "uno dos tres cuatro"), 1.224)
 
-        // Un final de menos de 8 s se transcribe junto con el trozo anterior.
-        let cutPoints = [15 * rate, 30 * rate, 45 * rate]
+        // Failover automático de modelos Whisper en Groq (duplica cuota diaria 100 -> 200).
+        TestSupport.expectEqual(
+            TranscriptionService.fallbackTranscriptionModel(for: "whisper-large-v3-turbo", host: "api.groq.com"),
+            "whisper-large-v3"
+        )
+        TestSupport.expectEqual(
+            TranscriptionService.fallbackTranscriptionModel(for: "whisper-large-v3", host: "api.groq.com"),
+            "whisper-large-v3-turbo"
+        )
+        TestSupport.expectEqual(
+            TranscriptionService.fallbackTranscriptionModel(for: "whisper-large-v3-turbo", host: "api.openai.com"),
+            nil
+        )
+
+        // Un final de menos de 5 s se transcribe junto con el trozo anterior.
+        let cutPoints = [25 * rate, 50 * rate, 75 * rate]
         let minimumTail = IncrementalTranscriber.minimumTailSamples
-        TestSupport.expectEqual(IncrementalTranscriber.keptChunkCount(cuts: cutPoints, totalSamples: 50 * rate, minimumTailSamples: minimumTail), 2)
-        TestSupport.expectEqual(IncrementalTranscriber.keptChunkCount(cuts: cutPoints, totalSamples: 60 * rate, minimumTailSamples: minimumTail), 3)
-        TestSupport.expectEqual(IncrementalTranscriber.keptChunkCount(cuts: [15 * rate], totalSamples: 20 * rate, minimumTailSamples: minimumTail), 0)
+        TestSupport.expectEqual(IncrementalTranscriber.keptChunkCount(cuts: cutPoints, totalSamples: 78 * rate, minimumTailSamples: minimumTail), 2)
+        TestSupport.expectEqual(IncrementalTranscriber.keptChunkCount(cuts: cutPoints, totalSamples: 85 * rate, minimumTailSamples: minimumTail), 3)
+        TestSupport.expectEqual(IncrementalTranscriber.keptChunkCount(cuts: [25 * rate], totalSamples: 28 * rate, minimumTailSamples: minimumTail), 0)
+
+        // Recorte de silencio y compresión M4A en memoria.
+        let silentClip = AudioUploadCompressor.trimSilence(silence(2))
+        TestSupport.expect(!silentClip.hasSpeech, "pure digital silence reports hasSpeech == false")
+
+        // Voz suave / susurrada (RMS ~100) nunca debe descartarse.
+        let whispered = (0..<rate).map { Int16(140 * sin(Double($0) * 0.2)) }
+        let whisperedResult = AudioUploadCompressor.trimSilence(whispered)
+        TestSupport.expect(whisperedResult.hasSpeech, "quiet whispered speech is preserved")
+        TestSupport.expectEqual(whisperedResult.samples.count, whispered.count)
+
+        // Un golpe fuerte (pico 25000) nunca puede eliminar un susurro muy bajo (RMS ~60) tras 0,5 s de silencio.
+        let pop = (0..<320).map { Int16(25_000 * sin(Double($0) * 0.4)) }
+        let veryQuietWhisper = (0..<rate).map { Int16(85 * sin(Double($0) * 0.2)) }
+        let popAndWhisper = silence(1.0) + pop + silence(0.5) + veryQuietWhisper + silence(1.0)
+        let popTrimmed = AudioUploadCompressor.trimSilence(popAndWhisper)
+        TestSupport.expect(popTrimmed.hasSpeech, "very quiet whisper after loud pop detected")
+        TestSupport.expect(popTrimmed.samples.count >= Int(1.5 * Double(rate)), "very quiet whisper (RMS ~60) after loud pop is not clipped")
+
+        let paddedSpeech = silence(1.0) + speech(1.0) + silence(1.0)
+        let trimmed = AudioUploadCompressor.trimSilence(paddedSpeech)
+        TestSupport.expect(trimmed.hasSpeech, "speech detected after trimming")
+        TestSupport.expect(trimmed.samples.count < paddedSpeech.count, "leading/trailing silence trimmed")
+        TestSupport.expect(trimmed.samples.count >= Int(1.0 * Double(rate)), "speech preserved with padding")
+        let compressed = AudioUploadCompressor.preparePayload(samples: speech(2.0), trimSilence: false, compressToM4A: true)
+        TestSupport.expect(compressed.hasSpeech, "compressed speech hasSpeech")
+        TestSupport.expectEqual(compressed.fileName, "audio.m4a")
+        TestSupport.expect(compressed.data.count < 35_000, "M4A payload is much smaller than 64KB WAV")
+
+        let uncompressed = AudioUploadCompressor.preparePayload(samples: speech(2.0), trimSilence: false, compressToM4A: false)
+        TestSupport.expectEqual(uncompressed.fileName, "audio.wav")
+        TestSupport.expect(TranscriptionService.supportsCompressedUpload(host: "api.groq.com"), "Groq supports M4A")
+        TestSupport.expect(TranscriptionService.supportsCompressedUpload(host: "api.eu.deepgram.com"), "Deepgram EU supports M4A")
+        TestSupport.expect(!TranscriptionService.supportsCompressedUpload(host: "localhost"), "Local servers keep WAV")
 
         TestSupport.expectEqual(IncrementalTranscriber.join([" Hola. ", "", "Adiós."]), "Hola. Adiós.")
 

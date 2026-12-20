@@ -30,6 +30,12 @@ enum APIConfigurationSaveFlow {
         let trimmedTranscriptionURL = transcriptionAPIURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTranscriptionKey = transcriptionAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveTranscriptionURL = trimmedTranscriptionURL.isEmpty ? resolvedBaseURL : trimmedTranscriptionURL
+        let mainHost = URL(string: resolvedBaseURL)?.host?.lowercased()
+        let transcriptionHost = URL(string: effectiveTranscriptionURL)?.host?.lowercased()
+        if let mainHost, let transcriptionHost, mainHost != transcriptionHost, trimmedTranscriptionKey.isEmpty {
+            // Never transmit the primary provider's API key to a different transcription host.
+            return false
+        }
         let effectiveTranscriptionKey = trimmedTranscriptionKey.isEmpty ? key : trimmedTranscriptionKey
         guard await validator(key, resolvedBaseURL) else { return false }
         if effectiveTranscriptionURL != resolvedBaseURL || effectiveTranscriptionKey != key {
@@ -62,6 +68,14 @@ class TranscriptionService {
     private let language: String?
     private let vocabularyPrompt: String?
     let engine: TranscriptionEngine
+    private let effectiveModelLock = NSLock()
+    private var _effectiveTranscriptionModel: String
+    var effectiveTranscriptionModel: String {
+        effectiveModelLock.withLock { _effectiveTranscriptionModel }
+    }
+    var supportsCompressedUpload: Bool {
+        Self.supportsCompressedUpload(host: baseURL.host)
+    }
     private var transcriptionResponseFormat: String {
         Self.responseFormat(forModel: transcriptionModel)
     }
@@ -87,6 +101,7 @@ class TranscriptionService {
         } else {
             self.transcriptionModel = trimmedModel.isEmpty ? "whisper-large-v3" : trimmedModel
         }
+        self._effectiveTranscriptionModel = self.transcriptionModel
         let trimmedLanguage = language?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.language = (trimmedLanguage?.isEmpty == false) ? trimmedLanguage : nil
         self.vocabularyPrompt = vocabularyPrompt
@@ -95,6 +110,134 @@ class TranscriptionService {
     static func responseFormat(forModel model: String) -> String {
         let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return modelsSupportingVerboseJSON.contains(normalizedModel) ? "verbose_json" : "json"
+    }
+
+    /// Namespaces cooldown keys by provider host so a rate-limited model on one provider
+    /// (e.g. Groq) never blocks another provider (e.g. Deepgram, Cloudflare, Cerebras).
+    /// Groq keeps bare model names for backwards compatibility with existing Settings cooldown badges.
+    static func cooldownKey(model: String, host: String?) -> String {
+        let normalizedHost = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if normalizedHost.isEmpty || normalizedHost == "api.groq.com" {
+            return model
+        }
+        return "\(normalizedHost)::\(model)"
+    }
+
+    static func effectiveModel(for model: String, host: String?) -> String {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isDeepgramHost(host) {
+            return (trimmed.isEmpty || trimmed.lowercased().hasPrefix("whisper-")) ? "nova-3" : trimmed
+        }
+        return trimmed.isEmpty ? "whisper-large-v3" : trimmed
+    }
+
+    static func isDeepgramHost(_ host: String?) -> Bool {
+        guard let host = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !host.isEmpty else {
+            return false
+        }
+        return host == "deepgram.com" || host.hasSuffix(".deepgram.com")
+    }
+
+    /// AAC/M4A compression is enabled only for hosted providers verified to accept audio/mp4;
+    /// custom and local OpenAI-compatible servers keep receiving standard 16 kHz mono WAV.
+    static func supportsCompressedUpload(host: String?) -> Bool {
+        guard let host = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !host.isEmpty else {
+            return false
+        }
+        return host == "api.groq.com"
+            || isDeepgramHost(host)
+            || host == "api.openai.com"
+            || host == "api.mistral.ai"
+    }
+
+    /// Extracts clean individual keyterms for Deepgram Nova-3 boosting (capped safely below 500 tokens).
+    static func deepgramKeyterms(from vocabularyPrompt: String?, maxTerms: Int = 60) -> [String] {
+        guard let raw = vocabularyPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return []
+        }
+        var stripped = raw
+        for prefix in ["Glosario:", "Glossary:", "Vocabulary:"] {
+            if stripped.lowercased().hasPrefix(prefix.lowercased()) {
+                stripped = String(stripped.dropFirst(prefix.count))
+                break
+            }
+        }
+        var seen = Set<String>()
+        var result: [String] = []
+        var estimatedWords = 0
+        for part in stripped.split(whereSeparator: { $0 == "\n" || $0 == "," || $0 == ";" }) {
+            let term = part.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+            guard !term.isEmpty else { continue }
+            let key = term.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            let wordCount = term.split(whereSeparator: { $0.isWhitespace }).count
+            guard result.count < maxTerms, estimatedWords + wordCount <= 200 else { break }
+            result.append(term)
+            estimatedWords += wordCount
+        }
+        return result
+    }
+
+    static func deepgramListenURL(
+        baseURL: URL,
+        model: String,
+        language: String?,
+        keyterms: [String]
+    ) -> URL {
+        var endpoint = baseURL
+        let lowerPath = endpoint.path.lowercased()
+        if lowerPath.hasSuffix("/listen") {
+            // Caller already supplied the full .../listen path.
+        } else {
+            if endpoint.path.isEmpty || endpoint.path == "/" {
+                endpoint = endpoint.appendingPathComponent("v1")
+            }
+            endpoint = endpoint.appendingPathComponent("listen")
+        }
+
+        var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)!
+        let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveModel = (normalizedModel.isEmpty || normalizedModel.lowercased().hasPrefix("whisper-"))
+            ? "nova-3"
+            : normalizedModel
+
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "model", value: effectiveModel),
+            URLQueryItem(name: "smart_format", value: "true"),
+            URLQueryItem(name: "punctuate", value: "true"),
+        ]
+
+        let normalizedLanguage = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if normalizedLanguage.isEmpty || normalizedLanguage == "multi" {
+            queryItems.append(URLQueryItem(name: "language", value: "multi"))
+        } else {
+            queryItems.append(URLQueryItem(name: "language", value: normalizedLanguage))
+        }
+
+        if effectiveModel.lowercased().hasPrefix("nova-3") {
+            for term in keyterms {
+                queryItems.append(URLQueryItem(name: "keyterm", value: term))
+            }
+        }
+
+        components.queryItems = queryItems
+        // URLComponents leaves '+' unencoded in query values, which servers may decode as space (e.g. "C++").
+        if let encoded = components.percentEncodedQuery {
+            components.percentEncodedQuery = encoded.replacingOccurrences(of: "+", with: "%2B")
+        }
+        return components.url ?? endpoint
+    }
+
+    static func parseDeepgramTranscript(_ data: Data) throws -> String {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = json["results"] as? [String: Any],
+              let channels = results["channels"] as? [[String: Any]],
+              let firstChannel = channels.first,
+              let alternatives = firstChannel["alternatives"] as? [[String: Any]],
+              let transcript = alternatives.first?["transcript"] as? String else {
+            throw TranscriptionError.pollFailed("Invalid Deepgram response")
+        }
+        return transcript.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // Validate API key by hitting a lightweight endpoint
@@ -109,9 +252,33 @@ class TranscriptionService {
         guard !trimmed.isEmpty else { return false }
         guard let baseURL = try? normalizedBaseURL(from: baseURL) else { return false }
 
-        var request = URLRequest(url: baseURL.appendingPathComponent("models"))
+        var request: URLRequest
+        if isDeepgramHost(baseURL.host) {
+            var authBase = baseURL
+            if authBase.path.lowercased().hasSuffix("/listen") {
+                authBase = authBase.deletingLastPathComponent()
+            }
+            if authBase.path.isEmpty || authBase.path == "/" {
+                authBase = authBase.appendingPathComponent("v1")
+            }
+            request = URLRequest(url: authBase.appendingPathComponent("auth").appendingPathComponent("token"))
+            request.setValue("Token \(trimmed)", forHTTPHeaderField: "Authorization")
+        } else if baseURL.host?.lowercased() == "api.cloudflare.com",
+                  baseURL.path.lowercased().hasSuffix("/ai/v1") {
+            // Cloudflare's /ai/v1/models returns 405; /ai/models/search validates the Workers AI token cleanly.
+            let searchURL = baseURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("models")
+                .appendingPathComponent("search")
+            var comps = URLComponents(url: searchURL, resolvingAgainstBaseURL: false)!
+            comps.queryItems = [URLQueryItem(name: "per_page", value: "1")]
+            request = URLRequest(url: comps.url ?? searchURL)
+            request.setValue("Bearer \(trimmed)", forHTTPHeaderField: "Authorization")
+        } else {
+            request = URLRequest(url: baseURL.appendingPathComponent("models"))
+            request.setValue("Bearer \(trimmed)", forHTTPHeaderField: "Authorization")
+        }
         request.timeoutInterval = 10
-        request.setValue("Bearer \(trimmed)", forHTTPHeaderField: "Authorization")
 
         do {
             let (_, response) = try await transport(request)
@@ -142,7 +309,7 @@ class TranscriptionService {
         return vocabulary.map { $0 + " " + tail } ?? tail
     }
 
-    // Upload audio file, submit for transcription, poll until done, return text
+    // Upload audio file, submit for transcription, return text
     func transcribe(fileURL: URL, previousText: String? = nil) async throws -> String {
         guard !Task.isCancelled else {
             throw CancellationError()
@@ -150,6 +317,29 @@ class TranscriptionService {
         // En local no hay red que se cuelgue; la primera vez puede tardar en cargar el modelo.
         if engine == .parakeet {
             return try await LocalParakeetEngine.shared.transcribe(fileURL: fileURL)
+        }
+        let payload = try AudioUploadCompressor.preparePayload(
+            fileURL: fileURL,
+            compressToM4A: supportsCompressedUpload
+        )
+        guard !payload.data.isEmpty else { return "" }
+        return try await transcribe(
+            audioData: payload.data,
+            fileName: payload.fileName,
+            audioSeconds: payload.audioSeconds,
+            previousText: previousText
+        )
+    }
+
+    // Upload pre-encoded audio bytes directly from memory (no disk round-trip).
+    func transcribe(
+        audioData: Data,
+        fileName: String,
+        audioSeconds: Double,
+        previousText: String? = nil
+    ) async throws -> String {
+        guard !Task.isCancelled else {
+            throw CancellationError()
         }
 
         let timeoutSeconds = transcriptionTimeoutSeconds
@@ -164,7 +354,12 @@ class TranscriptionService {
                         guard let self else {
                             throw TranscriptionError.transcriptionFailed("Transcription service deallocated")
                         }
-                        let result = try await self.transcribeAudio(fileURL: fileURL, previousText: previousText)
+                        let result = try await self.transcribeAudio(
+                            audioData: audioData,
+                            fileName: fileName,
+                            audioSeconds: audioSeconds,
+                            previousText: previousText
+                        )
                         raceState.finish(.success(result))
                     } catch {
                         raceState.finish(.failure(Self.transcriptionTimeoutErrorIfNeeded(
@@ -191,22 +386,119 @@ class TranscriptionService {
         }
     }
 
-    // Send audio file for transcription and return text
-    private func transcribeAudio(fileURL: URL, previousText: String?) async throws -> String {
+    /// Modelo Whisper alternativo en Groq con cubo de cuota diaria independiente (100 req/día cada uno).
+    static func fallbackTranscriptionModel(for model: String, host: String?) -> String? {
+        guard host?.lowercased() == "api.groq.com" else { return nil }
+        switch model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "whisper-large-v3-turbo":
+            return "whisper-large-v3"
+        case "whisper-large-v3":
+            return "whisper-large-v3-turbo"
+        default:
+            return nil
+        }
+    }
+
+    // Send audio payload for transcription and return text, failing over between Groq Whisper
+    // models on HTTP 429 while respecting active cooldowns so exhausted buckets fail fast.
+    private func transcribeAudio(
+        audioData: Data,
+        fileName: String,
+        audioSeconds: Double,
+        previousText: String?
+    ) async throws -> String {
+        let primaryModel = Self.effectiveModel(for: transcriptionModel, host: baseURL.host)
+        var candidates = [primaryModel]
+        if let fallbackModel = Self.fallbackTranscriptionModel(for: primaryModel, host: baseURL.host),
+           !candidates.contains(fallbackModel) {
+            candidates.append(fallbackModel)
+        }
+
+        var availableCandidates: [String] = []
+        for candidate in candidates {
+            let key = Self.cooldownKey(model: candidate, host: baseURL.host)
+            if !(await LLMCooldownManager.shared.isInCooldown(key)) {
+                availableCandidates.append(candidate)
+            }
+        }
+        guard !availableCandidates.isEmpty else {
+            throw TranscriptionError.submissionFailed(Self.friendlyHTTPMessage(status: 429, host: baseURL.host))
+        }
+
+        for (index, model) in availableCandidates.enumerated() {
+            let key = Self.cooldownKey(model: model, host: baseURL.host)
+            if index > 0, await LLMCooldownManager.shared.isInCooldown(key) {
+                continue
+            }
+            do {
+                let text = try await transcribeAudio(
+                    audioData: audioData,
+                    fileName: fileName,
+                    audioSeconds: audioSeconds,
+                    previousText: previousText,
+                    model: model
+                )
+                effectiveModelLock.withLock { _effectiveTranscriptionModel = model }
+                return text
+            } catch TranscriptionError.rateLimited {
+                if index + 1 < availableCandidates.count {
+                    os_log(.info, log: transcriptionLog, "transcription model %{public}@ rate-limited; failing over", model)
+                    continue
+                }
+                throw TranscriptionError.submissionFailed(Self.friendlyHTTPMessage(status: 429, host: baseURL.host))
+            }
+        }
+        throw TranscriptionError.submissionFailed(Self.friendlyHTTPMessage(status: 429, host: baseURL.host))
+    }
+
+    private func transcribeAudio(
+        audioData: Data,
+        fileName: String,
+        audioSeconds: Double,
+        previousText: String?,
+        model: String
+    ) async throws -> String {
+        if Self.isDeepgramHost(baseURL.host) {
+            return try await transcribeAudioWithDeepgram(
+                audioData: audioData,
+                fileName: fileName,
+                audioSeconds: audioSeconds,
+                model: model
+            )
+        }
+
         let prompt = Self.prompt(vocabulary: vocabularyPrompt, previousText: previousText)
-        let first = try await transcribeAudioWithURLSession(fileURL: fileURL, vocabularyPrompt: prompt)
+        let first = try await transcribeAudioWithURLSession(
+            audioData: audioData,
+            fileName: fileName,
+            audioSeconds: audioSeconds,
+            model: model,
+            vocabularyPrompt: prompt
+        )
         guard let prompt else { return first.text }
         // Whisper a veces repite la pista (glosario o texto anterior) en vez de
         // transcribir. Si pasa, se vuelve a pedir sin la pista.
         if Self.looksLikePromptEcho(first.text, prompt: prompt) {
             os_log(.info, log: transcriptionLog, "transcript looks like an echo of the vocabulary prompt; retrying without it")
-            return try await transcribeAudioWithURLSession(fileURL: fileURL, vocabularyPrompt: nil).text
+            return try await transcribeAudioWithURLSession(
+                audioData: audioData,
+                fileName: fileName,
+                audioSeconds: audioSeconds,
+                model: model,
+                vocabularyPrompt: nil
+            ).text
         }
         // Con la pista, Whisper a veces se salta un trozo largo de lo dicho. Se pide otra vez
         // sin ella y se queda la versión que conserva más texto.
         if first.skippedSpeech {
             os_log(.info, log: transcriptionLog, "transcript looks like it skipped speech; retrying without the vocabulary prompt")
-            guard let retry = try? await transcribeAudioWithURLSession(fileURL: fileURL, vocabularyPrompt: nil) else {
+            guard let retry = try? await transcribeAudioWithURLSession(
+                audioData: audioData,
+                fileName: fileName,
+                audioSeconds: audioSeconds,
+                model: model,
+                vocabularyPrompt: nil
+            ) else {
                 return first.text
             }
             return Self.preferredTranscript(original: first.text, retry: retry.text)
@@ -214,10 +506,15 @@ class TranscriptionService {
         return first.text
     }
 
-    /// Cuándo repetir una transcripción que tarda: algo más de lo que suele tardar en
-    /// tus dictados para esa duración (0,4 s de base y 20 ms por segundo de audio).
+    /// Cuándo repetir una transcripción que tarda: solo ante atascos reales (>1,2 s)
+    /// para no duplicar peticiones ni consumir el doble de cuota diaria en respuestas normales.
+    static func hedgeDelay(audioSeconds: Double) -> TimeInterval {
+        1.2 + 0.02 * max(0, audioSeconds)
+    }
+
+    /// Compatibilidad con callers que pasan bytes de PCM16 a 16 kHz.
     static func hedgeDelay(audioBytes: Int) -> TimeInterval {
-        0.4 + 0.02 * Double(audioBytes) / 32_000
+        hedgeDelay(audioSeconds: Double(audioBytes) / 32_000)
     }
 
     /// Entre la transcripción original y la repetida sin pista, la que conserva más palabras.
@@ -249,8 +546,92 @@ class TranscriptionService {
         return Double(matches.count) / Double(content.count) >= 0.75
     }
 
+    private func transcribeAudioWithDeepgram(
+        audioData: Data,
+        fileName: String,
+        audioSeconds: Double,
+        model: String,
+        includeKeyterms: Bool = true
+    ) async throws -> String {
+        let keyterms = includeKeyterms ? Self.deepgramKeyterms(from: vocabularyPrompt) : []
+        let url = Self.deepgramListenURL(
+            baseURL: baseURL,
+            model: model,
+            language: language,
+            keyterms: keyterms
+        )
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = transcriptionTimeoutSeconds
+        request.setValue("Token \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue(audioContentType(for: fileName), forHTTPHeaderField: "Content-Type")
+
+        do {
+            let sentRequest = request
+            let (data, response) = try await HedgedRequest.run(
+                after: Self.hedgeDelay(audioSeconds: audioSeconds),
+                isUsable: { HedgedRequest.isUsableHTTPResponse($0) },
+                shouldStopBeforeHedge: { HedgedRequest.isRateLimitedHTTPResponse($0) }
+            ) {
+                try await LLMAPITransport.upload(for: sentRequest, from: audioData)
+            }
+
+            guard let httpResponse = response as? HTTPURLResponse else {
+                throw TranscriptionError.submissionFailed("No response from server")
+            }
+            guard httpResponse.statusCode == 200 else {
+                if httpResponse.statusCode == 429 {
+                    let cooldown = LLMCooldownManager.rateLimitCooldown(from: httpResponse)
+                    let key = Self.cooldownKey(model: model, host: baseURL.host)
+                    await LLMCooldownManager.shared.setCooldown(key, retryAfterSeconds: cooldown.seconds, persist: cooldown.isDaily)
+                    throw TranscriptionError.rateLimited(model)
+                }
+                if httpResponse.statusCode == 400, includeKeyterms, !keyterms.isEmpty,
+                   let responseText = String(data: data, encoding: .utf8)?.lowercased(),
+                   responseText.contains("keyterm") {
+                    os_log(.info, log: transcriptionLog, "Deepgram rejected keyterms (HTTP 400); retrying without keyterms")
+                    return try await transcribeAudioWithDeepgram(
+                        audioData: audioData,
+                        fileName: fileName,
+                        audioSeconds: audioSeconds,
+                        model: model,
+                        includeKeyterms: false
+                    )
+                }
+                os_log(
+                    .error,
+                    log: transcriptionLog,
+                    "Deepgram upload returned HTTP %ld for host %{public}@ (bytes=%{public}lld)",
+                    httpResponse.statusCode,
+                    baseURL.host ?? "unknown",
+                    Int64(audioData.count)
+                )
+                throw TranscriptionError.submissionFailed(Self.friendlyHTTPMessage(
+                    status: httpResponse.statusCode,
+                    host: baseURL.host
+                ))
+            }
+            return try Self.parseDeepgramTranscript(data)
+        } catch {
+            let nsError = error as NSError
+            os_log(
+                .error,
+                log: transcriptionLog,
+                "Deepgram upload failed for host %{public}@ (bytes=%{public}lld): domain=%{public}@ code=%ld",
+                baseURL.host ?? "unknown",
+                Int64(audioData.count),
+                nsError.domain,
+                nsError.code
+            )
+            throw error
+        }
+    }
+
     private func transcribeAudioWithURLSession(
-        fileURL: URL,
+        audioData: Data,
+        fileName: String,
+        audioSeconds: Double,
+        model: String,
         vocabularyPrompt: String?
     ) async throws -> (text: String, skippedSpeech: Bool) {
         let url = baseURL
@@ -263,12 +644,11 @@ class TranscriptionService {
         let boundary = UUID().uuidString
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
-        let audioData = try Data(contentsOf: fileURL)
         let body = makeMultipartBody(
             audioData: audioData,
-            fileName: fileURL.lastPathComponent,
-            model: transcriptionModel,
-            responseFormat: transcriptionResponseFormat,
+            fileName: fileName,
+            model: model,
+            responseFormat: Self.responseFormat(forModel: model),
             language: language,
             vocabularyPrompt: vocabularyPrompt,
             boundary: boundary
@@ -276,21 +656,30 @@ class TranscriptionService {
 
         do {
             let request = request
-            let (data, response) = try await HedgedRequest.run(after: Self.hedgeDelay(audioBytes: audioData.count), isUsable: { HedgedRequest.isUsableHTTPResponse($0) }) {
+            let (data, response) = try await HedgedRequest.run(
+                after: Self.hedgeDelay(audioSeconds: audioSeconds),
+                isUsable: { HedgedRequest.isUsableHTTPResponse($0) },
+                shouldStopBeforeHedge: { HedgedRequest.isRateLimitedHTTPResponse($0) }
+            ) {
                 try await LLMAPITransport.upload(for: request, from: body)
             }
-            return try validateTranscriptionResponse(data: data, response: response, fileURL: fileURL)
+            return try await validateTranscriptionResponse(
+                data: data,
+                response: response,
+                fileName: fileName,
+                byteCount: Int64(audioData.count),
+                model: model
+            )
         } catch {
             let nsError = error as NSError
             os_log(
                 .error,
                 log: transcriptionLog,
-                "URLSession upload failed for %{public}@ (bytes=%{public}lld): domain=%{public}@ code=%ld desc=%{public}@",
-                fileURL.lastPathComponent,
-                fileSizeBytes(for: fileURL),
+                "URLSession upload failed for host %{public}@ (bytes=%{public}lld): domain=%{public}@ code=%ld",
+                baseURL.host ?? "unknown",
+                Int64(audioData.count),
                 nsError.domain,
-                nsError.code,
-                error.localizedDescription
+                nsError.code
             )
             throw error
         }
@@ -299,8 +688,10 @@ class TranscriptionService {
     private func validateTranscriptionResponse(
         data: Data,
         response: URLResponse,
-        fileURL: URL
-    ) throws -> (text: String, skippedSpeech: Bool) {
+        fileName: String,
+        byteCount: Int64,
+        model: String
+    ) async throws -> (text: String, skippedSpeech: Bool) {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw TranscriptionError.submissionFailed("No response from server")
         }
@@ -308,15 +699,19 @@ class TranscriptionService {
         GroqUsageStore.shared.record(response: httpResponse, host: baseURL.host)
 
         guard httpResponse.statusCode == 200 else {
-            let responseBody = String(data: data, encoding: .utf8) ?? ""
+            if httpResponse.statusCode == 429 {
+                let cooldown = LLMCooldownManager.rateLimitCooldown(from: httpResponse)
+                let key = Self.cooldownKey(model: model, host: baseURL.host)
+                await LLMCooldownManager.shared.setCooldown(key, retryAfterSeconds: cooldown.seconds, persist: cooldown.isDaily)
+                throw TranscriptionError.rateLimited(model)
+            }
             os_log(
                 .error,
                 log: transcriptionLog,
-                "URLSession upload returned HTTP %ld for %{public}@ (bytes=%{public}lld) body=%{public}@",
+                "URLSession upload returned HTTP %ld for host %{public}@ (bytes=%{public}lld)",
                 httpResponse.statusCode,
-                fileURL.lastPathComponent,
-                fileSizeBytes(for: fileURL),
-                responseBody
+                baseURL.host ?? "unknown",
+                byteCount
             )
             throw TranscriptionError.submissionFailed(Self.friendlyHTTPMessage(
                 status: httpResponse.statusCode,
@@ -327,21 +722,20 @@ class TranscriptionService {
         return (try parseTranscript(from: data), TranscriptionResponseParser.looksLikeSkippedSpeech(data))
     }
     private func audioContentType(for fileName: String) -> String {
-        if fileName.lowercased().hasSuffix(".wav") {
+        let lower = fileName.lowercased()
+        if lower.hasSuffix(".wav") {
             return "audio/wav"
         }
-        if fileName.lowercased().hasSuffix(".mp3") {
+        if lower.hasSuffix(".flac") {
+            return "audio/flac"
+        }
+        if lower.hasSuffix(".mp3") {
             return "audio/mpeg"
         }
-        if fileName.lowercased().hasSuffix(".m4a") {
+        if lower.hasSuffix(".m4a") {
             return "audio/mp4"
         }
         return "audio/mp4"
-    }
-
-    private func fileSizeBytes(for fileURL: URL) -> Int64 {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
-        return (attributes?[.size] as? NSNumber)?.int64Value ?? -1
     }
 
     private func makeMultipartBody(
@@ -473,6 +867,7 @@ enum TranscriptionError: LocalizedError {
     case invalidBaseURL(String)
     case uploadFailed(String)
     case submissionFailed(String)
+    case rateLimited(String)
     case transcriptionFailed(String)
     case transcriptionTimedOut(TimeInterval)
     case pollFailed(String)
@@ -483,6 +878,7 @@ enum TranscriptionError: LocalizedError {
         case .invalidBaseURL(let msg): return "Invalid provider URL: \(msg)"
         case .uploadFailed(let msg): return "Upload failed: \(msg)"
         case .submissionFailed(let msg): return "Submission failed: \(msg)"
+        case .rateLimited(let model): return "Rate limit reached for \(model) (HTTP 429). Wait a moment and try again."
         case .transcriptionTimedOut(let seconds): return "Transcription timed out after \(Int(seconds))s"
         case .transcriptionFailed(let msg): return "Transcription failed: \(msg)"
         case .pollFailed(let msg): return "Polling failed: \(msg)"

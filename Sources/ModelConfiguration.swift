@@ -13,7 +13,8 @@ public struct ModelConfiguration {
         temperature: Double,
         defaultModel: String? = nil,
         defaultReasoningEffort: String? = nil,
-        defaultMaxCompletionTokens: Int? = nil
+        defaultMaxCompletionTokens: Int? = nil,
+        baseURL: String? = nil
     ) -> [String: Any] {
         var options: [String: Any] = ["model": model, "temperature": temperature]
         let config = config(for: model)
@@ -27,20 +28,49 @@ public struct ModelConfiguration {
         } else if model == defaultModel, let defaultReasoningEffort {
             options["reasoning_effort"] = defaultReasoningEffort
         }
-        if let include = config.includeReasoning {
-            options["include_reasoning"] = include
-        } else if model == defaultModel {
-            options["include_reasoning"] = false
+        let isGroqHost: Bool = {
+            guard let baseURL, let host = URL(string: baseURL)?.host?.lowercased() else {
+                return true
+            }
+            return host == "api.groq.com"
+        }()
+        if isGroqHost {
+            if let include = config.includeReasoning {
+                options["include_reasoning"] = include
+            } else if model == defaultModel {
+                options["include_reasoning"] = false
+            }
         }
         return options
     }
 
     public static let llmModels = [
+        "qwen/qwen3.8-27b",
         "openai/gpt-oss-20b",
         "openai/gpt-oss-120b",
-        "openai/gpt-oss-safeguard-20b",
-        "qwen/qwen3.8-27b"
+        "openai/gpt-oss-safeguard-20b"
     ]
+
+    public static func llmModels(forBaseURL baseURL: String) -> [String] {
+        guard let host = URL(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased() else {
+            return llmModels
+        }
+        if host == "api.cloudflare.com" {
+            return [
+                "@cf/meta/llama-3.1-8b-instruct-fast",
+                "@cf/meta/llama-3.2-3b-instruct",
+                "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                "@cf/openai/gpt-oss-20b"
+            ]
+        }
+        if host.hasSuffix("cerebras.ai") {
+            return [
+                "qwen-3.8-27b",
+                "gpt-oss-120b"
+            ]
+        }
+        return llmModels
+    }
 
     // MARK: - Vision-capable models
 
@@ -53,6 +83,16 @@ public struct ModelConfiguration {
         "whisper-large-v3",
         "whisper-large-v3-turbo"
     ]
+
+    public static func transcriptionModels(forBaseURL baseURL: String) -> [String] {
+        guard let host = URL(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased() else {
+            return transcriptionModels
+        }
+        if host == "deepgram.com" || host.hasSuffix(".deepgram.com") {
+            return ["nova-3", "nova-2"]
+        }
+        return transcriptionModels
+    }
 
     /// Only migrate retired IDs on Groq's own endpoint. Other providers can
     /// still serve Qwen 3.6 under the same model name.
@@ -88,9 +128,9 @@ public struct ModelConfiguration {
             )
         } else if cleanModel == "openai/gpt-oss-120b" {
             return ModelConfig(
-                maxCompletionTokens: nil,
-                reasoningEffort: nil,
-                includeReasoning: nil,
+                maxCompletionTokens: 4096,
+                reasoningEffort: "low",
+                includeReasoning: false,
                 shouldStripThinkTags: false
             )
         } else if cleanModel == "openai/gpt-oss-safeguard-20b" {
@@ -105,6 +145,14 @@ public struct ModelConfiguration {
             return ModelConfig(
                 maxCompletionTokens: nil,
                 reasoningEffort: nil,
+                includeReasoning: nil,
+                shouldStripThinkTags: true
+            )
+        } else if cleanModel == "qwen-3.8-27b" || cleanModel == "inkling-2-small" {
+            // Cerebras models: disable reasoning via reasoning_effort="none"; never send include_reasoning.
+            return ModelConfig(
+                maxCompletionTokens: nil,
+                reasoningEffort: "none",
                 includeReasoning: nil,
                 shouldStripThinkTags: true
             )

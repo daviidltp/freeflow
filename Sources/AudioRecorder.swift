@@ -845,12 +845,28 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         let outputURL = tempDir.appendingPathComponent(UUID().uuidString + ".wav")
 
         do {
-            try sessionQueue.sync {
+            let startedActive: Bool = try sessionQueue.sync {
+                guard self.captureTiming.withLock({ $0.isCurrentGeneration(timingGeneration) }) else {
+                    return false
+                }
                 try self.makeSession(deviceUID: deviceUID, outputURL: outputURL)
-                self.captureTiming.withLock { $0.start(at: .now, generation: timingGeneration) }
+                let active = self.captureTiming.withLock { timing -> Bool in
+                    guard timing.isCurrentGeneration(timingGeneration) else { return false }
+                    timing.start(at: .now, generation: timingGeneration)
+                    return timing.isActive
+                }
+                guard active else {
+                    // Stop or cancel invalidated this recording while makeSession/startRunning was executing.
+                    self.teardownSessionLocked()
+                    let discardURL = self.finishAudioFileLocked(discard: true)
+                    if let discardURL { try? FileManager.default.removeItem(at: discardURL) }
+                    return false
+                }
                 self._recording.withLock { $0 = true }
                 self.startBufferWatchdog()
+                return true
             }
+            guard startedActive else { return }
         } catch {
             if DispatchQueue.getSpecific(key: Self.sessionQueueKey) != nil {
                 tempFileURL = nil
@@ -877,7 +893,10 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
 
         sessionQueue.async {
             self.cancelWatchdog()
-            self.teardownSessionLocked()
+            // Detach the delegate first so no new buffers arrive, then drain all
+            // already-queued sampleBufferQueue blocks into the file before disabling
+            // _recording. CoreAudio stopRunning() runs right after delivering outputURL.
+            self.audioDataOutput?.setSampleBufferDelegate(nil, queue: nil)
             let outputURL = self.finishAudioFileLocked(discard: false)
             self._recording.withLock { $0 = false }
             self.liveLevelNormalizerLock.withLock { $0.reset() }
@@ -886,6 +905,9 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
                 self.audioLevel = 0.0
                 completion(outputURL)
             }
+            // Teardown stays serialized on sessionQueue so a subsequent
+            // startRecording() always sees a clean session.
+            self.teardownSessionLocked()
         }
     }
 

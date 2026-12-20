@@ -299,16 +299,28 @@ struct ProviderSettingsFields: View {
                     .foregroundStyle(.secondary)
             }
 
+            let activeBaseURL = apiBaseURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? appState.apiBaseURL
+                : apiBaseURLInput
+            let activeTranscriptionURL = transcriptionAPIURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? activeBaseURL
+                : transcriptionAPIURLInput
+            let providerLLMs = ModelConfiguration.llmModels(forBaseURL: activeBaseURL)
+            let providerDefaultLLM = providerLLMs.first ?? AppState.defaultPostProcessingModel
+            let providerDefaultFallbackLLM = providerLLMs.dropFirst().first ?? AppState.defaultPostProcessingFallbackModel
+            let providerTranscriptionModels = ModelConfiguration.transcriptionModels(forBaseURL: activeTranscriptionURL)
+            let providerDefaultTranscriptionModel = providerTranscriptionModels.first ?? AppState.defaultTranscriptionModel
+
             ModelDropdownView(
                 title: "Post-Processing Model",
                 subtitle: "Used for transcript cleanup and Edit Mode transforms.",
-                predefinedModels: ModelConfiguration.llmModels,
-                defaultModel: AppState.defaultPostProcessingModel,
+                predefinedModels: providerLLMs,
+                defaultModel: providerDefaultLLM,
                 textDraft: $postProcessingModelDraft,
                 onCommit: commitPostProcessingModel,
                 onReset: {
-                    postProcessingModelDraft = AppState.defaultPostProcessingModel
-                    appState.postProcessingModel = AppState.defaultPostProcessingModel
+                    postProcessingModelDraft = providerDefaultLLM
+                    appState.postProcessingModel = providerDefaultLLM
                 }
             )
 
@@ -327,13 +339,13 @@ struct ProviderSettingsFields: View {
             ModelDropdownView(
                 title: "Post-Processing Fallback Model",
                 subtitle: "Used as the explicit retry model for transcript cleanup and Edit Mode transforms.",
-                predefinedModels: ModelConfiguration.llmModels,
-                defaultModel: AppState.defaultPostProcessingFallbackModel,
+                predefinedModels: providerLLMs,
+                defaultModel: providerDefaultFallbackLLM,
                 textDraft: $postProcessingFallbackModelDraft,
                 onCommit: commitPostProcessingFallbackModel,
                 onReset: {
-                    postProcessingFallbackModelDraft = AppState.defaultPostProcessingFallbackModel
-                    appState.postProcessingFallbackModel = AppState.defaultPostProcessingFallbackModel
+                    postProcessingFallbackModelDraft = providerDefaultFallbackLLM
+                    appState.postProcessingFallbackModel = providerDefaultFallbackLLM
                 }
             )
 
@@ -365,13 +377,13 @@ struct ProviderSettingsFields: View {
             ModelDropdownView(
                 title: "Transcription Model",
                 subtitle: "Used for speech-to-text transcription.",
-                predefinedModels: ModelConfiguration.transcriptionModels,
-                defaultModel: AppState.defaultTranscriptionModel,
+                predefinedModels: providerTranscriptionModels,
+                defaultModel: providerDefaultTranscriptionModel,
                 textDraft: $transcriptionModelDraft,
                 onCommit: commitTranscriptionModel,
                 onReset: {
-                    transcriptionModelDraft = AppState.defaultTranscriptionModel
-                    appState.transcriptionModel = AppState.defaultTranscriptionModel
+                    transcriptionModelDraft = providerDefaultTranscriptionModel
+                    appState.transcriptionModel = providerDefaultTranscriptionModel
                 }
             )
 
@@ -927,7 +939,7 @@ struct GeneralSettingsView: View {
                         Button("Parakeet v3") { appState.transcriptionEngine = .parakeet }
                     }
                     Section("En la nube") {
-                        ForEach(ModelConfiguration.transcriptionModels, id: \.self) { model in
+                        ForEach(ModelConfiguration.transcriptionModels(forBaseURL: appState.transcriptionAPIURL.isEmpty ? appState.apiBaseURL : appState.transcriptionAPIURL), id: \.self) { model in
                             Button(Self.modelLabel(model)) {
                                 appState.transcriptionModel = model
                                 appState.transcriptionEngine = .cloud
@@ -939,7 +951,7 @@ struct GeneralSettingsView: View {
             SettingsRowDivider()
             SettingsRow("Modelo de limpieza", icon: "wand.and.stars", detail: "La IA que limpia el texto. Otros modelos, en Avanzado.") {
                 SettingsMenu(Self.modelLabel(appState.postProcessingModel)) {
-                    ForEach(ModelConfiguration.llmModels, id: \.self) { model in
+                    ForEach(ModelConfiguration.llmModels(forBaseURL: appState.apiBaseURL), id: \.self) { model in
                         Button(Self.modelLabel(model)) { appState.postProcessingModel = model }
                     }
                 }

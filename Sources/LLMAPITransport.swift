@@ -272,15 +272,25 @@ enum LLMAPITransport {
 /// igual y se queda con la primera respuesta útil. Una respuesta no útil (un 429 o un
 /// 5xx) o un error de red solo se devuelven si la otra tampoco sirve.
 enum HedgedRequest {
+    private final class HedgeState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var hedgeLaunched = false
+        func markHedgeLaunched() { lock.withLock { hedgeLaunched = true } }
+        var isHedgeLaunched: Bool { lock.withLock { hedgeLaunched } }
+    }
+
     static func run<T: Sendable>(
         after delay: TimeInterval,
         isUsable: @escaping @Sendable (T) -> Bool = { _ in true },
+        shouldStopBeforeHedge: @escaping @Sendable (T) -> Bool = { _ in false },
         _ operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
+        let state = HedgeState()
+        return try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask { try await operation() }
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+                state.markHedgeLaunched()
                 return try await operation()
             }
             var firstError: Error?
@@ -289,6 +299,10 @@ enum HedgedRequest {
                 do {
                     guard let value = try await group.next() else { break }
                     if isUsable(value) {
+                        group.cancelAll()
+                        return value
+                    }
+                    if !state.isHedgeLaunched && shouldStopBeforeHedge(value) {
                         group.cancelAll()
                         return value
                     }
@@ -307,5 +321,10 @@ enum HedgedRequest {
     static func isUsableHTTPResponse(_ result: (Data, URLResponse)) -> Bool {
         guard let status = (result.1 as? HTTPURLResponse)?.statusCode else { return false }
         return status != 429 && status < 500
+    }
+
+    /// 429 antes de lanzar la duplicada: aborta la espera para cambiar de modelo al instante.
+    static func isRateLimitedHTTPResponse(_ result: (Data, URLResponse)) -> Bool {
+        (result.1 as? HTTPURLResponse)?.statusCode == 429
     }
 }
