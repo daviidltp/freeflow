@@ -399,7 +399,10 @@ Behavior:
     }
 
     private func resolvedPrimaryModel() -> String {
-        preferredModel.isEmpty ? defaultModel : preferredModel
+        if !preferredModel.isEmpty {
+            return preferredModel
+        }
+        return ModelConfiguration.llmModels(forBaseURL: baseURL).first ?? defaultModel
     }
 
     private func resolvedRetryModel(for primaryModel: String) -> String? {

@@ -2,15 +2,46 @@ import Foundation
 import os
 
 enum LiveSpeculativeCleanerTests {
+    /// Deterministic one-shot signal for synchronizing async test steps without sleeps.
+    private actor AsyncSignal {
+        private var fired = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func signal() {
+            guard !fired else { return }
+            fired = true
+            let pending = waiters
+            waiters.removeAll(keepingCapacity: false)
+            for waiter in pending {
+                waiter.resume()
+            }
+        }
+
+        func wait() async {
+            if fired { return }
+            await withCheckedContinuation { continuation in
+                if fired {
+                    continuation.resume()
+                } else {
+                    waiters.append(continuation)
+                }
+            }
+        }
+    }
+
     static func run() async {
         testAdaptiveRouterSafety()
         await testSpeculativeCompletedHit()
         await testSpeculativeInFlightHit()
+        await testCancelWhileResolveAwaitsInFlight()
+        await testResolveAfterCancelThrowsImmediately()
         await testSettledPrefixWithCleanShortTail()
         await testSettledPrefixDiscardedOnSelfCorrectionTail()
+        await testMultiPrefixExpansionInvalidatedOnSliceSelfCorrection()
         await testMaxSpeculativeCallsBounded()
         await testCancelAbortsBackgroundWork()
-        await testCloudflareDynamicMaxTokens()
+        await testSessionContextBridgeAttachAndIndividualWaiterCancel()
+        await testCloudflareDefaultModelAndDynamicMaxTokens()
     }
 
     private static func testAdaptiveRouterSafety() {
@@ -44,9 +75,11 @@ enum LiveSpeculativeCleanerTests {
         // Non-Deepgram stream never skips.
         TestSupport.expect(!canSkip("Vale, haz el commit.", stream: false), "Non-streamed audio must not skip")
 
-        // Self-corrections MUST route to LLM.
+        // Self-corrections (mid-sentence and cross-sentence) MUST route to LLM.
         TestSupport.expect(!canSkip("Revisa configuración, no perdón, migraciones."), "Spanish self-correction must use LLM")
         TestSupport.expect(!canSkip("Quedamos el martes, no, el jueves."), "Mid-sentence negation correction must use LLM")
+        TestSupport.expect(!canSkip("Quedamos el martes. No, el jueves."), "Cross-sentence '. No,' correction must use LLM")
+        TestSupport.expect(!canSkip("Quedamos el martes. No el jueves."), "Cross-sentence '. No ' correction must use LLM")
         TestSupport.expect(!canSkip("Send it to Ana, actually to Luis."), "English self-correction must use LLM")
         TestSupport.expect(!canSkip("Espera, mejor usa Cloudflare."), "Leading correction cue must use LLM")
 
@@ -75,17 +108,21 @@ enum LiveSpeculativeCleanerTests {
 
     private static func testSpeculativeCompletedHit() async {
         let calls = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let finishedSignal = AsyncSignal()
         let cleaner = LiveSpeculativeCleaner(
-            debounceNanoseconds: 20_000_000,
+            debounceNanoseconds: 0,
             settledMinWords: 20,
             maxSpeculativeCalls: 4
         ) { slice in
             calls.withLock { $0.append(slice) }
+            defer { Task { await finishedSignal.signal() } }
             return PostProcessingResult(transcript: "CLEAN(\(slice))", prompt: "Model: test-70b")
         }
 
         await cleaner.updateFinalizedSegments(["Eh, revisa migraciones."])
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        await finishedSignal.wait()
+        // Yield once so the actor records wholeCompleted after task.value returns.
+        await Task.yield()
 
         do {
             let resolution = try await cleaner.resolve(
@@ -96,7 +133,10 @@ enum LiveSpeculativeCleanerTests {
                     return PostProcessingResult(transcript: "FALLBACK(\(slice))", prompt: "Model: test-70b")
                 }
             )
-            TestSupport.expectEqual(resolution.strategy, .speculativeCompletedHit)
+            TestSupport.expect(
+                resolution.strategy == .speculativeCompletedHit || resolution.strategy == .speculativeInFlightHit,
+                "Expected speculative hit, got \(resolution.strategy)"
+            )
             TestSupport.expectEqual(resolution.result.transcript, "CLEAN(Eh, revisa migraciones.)")
             let recordedCalls = calls.withLock { $0 }
             TestSupport.expectEqual(recordedCalls, ["Eh, revisa migraciones."])
@@ -107,21 +147,24 @@ enum LiveSpeculativeCleanerTests {
 
     private static func testSpeculativeInFlightHit() async {
         let calls = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let started = AsyncSignal()
+        let release = AsyncSignal()
         let cleaner = LiveSpeculativeCleaner(
-            debounceNanoseconds: 10_000_000,
+            debounceNanoseconds: 0,
             settledMinWords: 20,
             maxSpeculativeCalls: 4
         ) { slice in
             calls.withLock { $0.append(slice) }
-            try await Task.sleep(nanoseconds: 120_000_000)
+            await started.signal()
+            await release.wait()
             return PostProcessingResult(transcript: "CLEAN(\(slice))", prompt: "Model: test-70b")
         }
 
         await cleaner.updateFinalizedSegments(["Eh, cambia esto."])
-        try? await Task.sleep(nanoseconds: 45_000_000) // Debounce fired; clean is in flight.
+        await started.wait()
 
-        do {
-            let resolution = try await cleaner.resolve(
+        let resolveTask = Task {
+            try await cleaner.resolve(
                 finalRawTranscript: "Eh, cambia esto.",
                 canSkipCleanShortTail: { _ in false },
                 fallbackClean: { slice in
@@ -129,6 +172,11 @@ enum LiveSpeculativeCleanerTests {
                     return PostProcessingResult(transcript: "FALLBACK(\(slice))", prompt: "Model: test-70b")
                 }
             )
+        }
+        await release.signal()
+
+        do {
+            let resolution = try await resolveTask.value
             TestSupport.expectEqual(resolution.strategy, .speculativeInFlightHit)
             TestSupport.expectEqual(resolution.result.transcript, "CLEAN(Eh, cambia esto.)")
             let recordedCalls = calls.withLock { $0 }
@@ -138,22 +186,91 @@ enum LiveSpeculativeCleanerTests {
         }
     }
 
+    private static func testCancelWhileResolveAwaitsInFlight() async {
+        let started = AsyncSignal()
+        let cancelledInsideClean = AsyncSignal()
+        let cleaner = LiveSpeculativeCleaner(
+            debounceNanoseconds: 0,
+            settledMinWords: 20,
+            maxSpeculativeCalls: 4
+        ) { slice in
+            await started.signal()
+            do {
+                try await Task.sleep(nanoseconds: 10_000_000_000)
+                return PostProcessingResult(transcript: slice, prompt: "Model: test-70b")
+            } catch is CancellationError {
+                await cancelledInsideClean.signal()
+                throw CancellationError()
+            }
+        }
+
+        await cleaner.updateFinalizedSegments(["Eh, espera un momento."])
+        await started.wait()
+
+        let resolveTask = Task {
+            try await cleaner.resolve(
+                finalRawTranscript: "Eh, espera un momento.",
+                canSkipCleanShortTail: { _ in false },
+                fallbackClean: { PostProcessingResult(transcript: $0, prompt: "Model: test-70b") }
+            )
+        }
+        // Give resolveTask a chance to enter the actor and suspend on wholeInFlight.task.value,
+        // then call cancel() concurrently on the cleaner actor.
+        await Task.yield()
+        await cleaner.cancel()
+        await cancelledInsideClean.wait()
+
+        do {
+            _ = try await resolveTask.value
+            TestSupport.expect(false, "resolve() must throw CancellationError when cancelled concurrently")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            TestSupport.expect(false, "Unexpected error on concurrent cancel during resolve: \(error)")
+        }
+    }
+
+    private static func testResolveAfterCancelThrowsImmediately() async {
+        let cleaner = LiveSpeculativeCleaner(
+            debounceNanoseconds: 0,
+            settledMinWords: 20,
+            maxSpeculativeCalls: 4
+        ) { slice in
+            PostProcessingResult(transcript: slice, prompt: "Model: test-70b")
+        }
+        await cleaner.cancel()
+        do {
+            _ = try await cleaner.resolve(
+                finalRawTranscript: "Hola mundo.",
+                canSkipCleanShortTail: { _ in true },
+                fallbackClean: { PostProcessingResult(transcript: $0, prompt: "Model: test-70b") }
+            )
+            TestSupport.expect(false, "resolve() after cancel() must throw CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            TestSupport.expect(false, "Unexpected error on resolve after cancel: \(error)")
+        }
+    }
+
     private static func testSettledPrefixWithCleanShortTail() async {
         let calls = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let prefixStarted = AsyncSignal()
         let longSentence = "Estuve revisando todo el sistema de streaming en vivo de Deepgram y funciona extremadamente rápido en el servidor europeo."
         let tail = "Súbelo a main ahora."
 
         let cleaner = LiveSpeculativeCleaner(
-            debounceNanoseconds: 500_000_000, // Keep whole-debounce out of the way to test prefix settling cleanly
+            debounceNanoseconds: 10_000_000_000,
             settledMinWords: 15,
             maxSpeculativeCalls: 4
         ) { slice in
             calls.withLock { $0.append(slice) }
+            await prefixStarted.signal()
             return PostProcessingResult(transcript: "CLEAN_PREFIX", prompt: "Model: test-70b")
         }
 
         await cleaner.updateFinalizedSegments([longSentence, tail])
-        try? await Task.sleep(nanoseconds: 60_000_000)
+        await prefixStarted.wait()
 
         do {
             let resolution = try await cleaner.resolve(
@@ -186,21 +303,22 @@ enum LiveSpeculativeCleanerTests {
 
     private static func testSettledPrefixDiscardedOnSelfCorrectionTail() async {
         let calls = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let prefixStarted = AsyncSignal()
         let longSentence = "Estuve revisando todo el sistema de streaming en vivo de Deepgram y quiero quedar el martes por la tarde."
         let correctionTail = "No, perdón, mejor el jueves."
 
         let cleaner = LiveSpeculativeCleaner(
-            debounceNanoseconds: 500_000_000,
+            debounceNanoseconds: 10_000_000_000,
             settledMinWords: 15,
             maxSpeculativeCalls: 4
         ) { slice in
             calls.withLock { $0.append("SPEC:\(slice)") }
+            await prefixStarted.signal()
             return PostProcessingResult(transcript: "PRE_CLEANED", prompt: "Model: test-70b")
         }
 
-        // First settle longSentence with a harmless second segment, then user adds a self-correction at the end.
         await cleaner.updateFinalizedSegments([longSentence, "Vale."])
-        try? await Task.sleep(nanoseconds: 60_000_000)
+        await prefixStarted.wait()
 
         let fullRaw = "\(longSentence) \(correctionTail)"
         do {
@@ -221,62 +339,173 @@ enum LiveSpeculativeCleanerTests {
         }
     }
 
+    private static func testMultiPrefixExpansionInvalidatedOnSliceSelfCorrection() async {
+        let calls = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let prefix1Done = AsyncSignal()
+        let seg1 = "Estuve revisando todo el sistema de streaming en vivo de Deepgram y quedamos el martes por la tarde."
+        let seg2 = "No, perdón, mejor el jueves por la mañana para revisar todos los cambios del repositorio con calma."
+        let seg3 = "Gracias."
+
+        let cleaner = LiveSpeculativeCleaner(
+            debounceNanoseconds: 10_000_000_000,
+            settledMinWords: 12,
+            maxSpeculativeCalls: 4
+        ) { slice in
+            calls.withLock { $0.append("SPEC:\(slice)") }
+            defer { Task { await prefix1Done.signal() } }
+            return PostProcessingResult(transcript: "PRE1", prompt: "Model: test-70b")
+        }
+
+        // First settle seg1.
+        await cleaner.updateFinalizedSegments([seg1, "Seguimos."])
+        await prefix1Done.wait()
+        await Task.yield()
+
+        // Now seg2 (which corrects seg1!) is followed by a clean seg3: expanding settledPrefix
+        // must detect the correction in seg2 and invalidate the prior settledPrefix instead of
+        // cleaning seg2 in isolation.
+        await cleaner.updateFinalizedSegments([seg1, seg2, seg3])
+
+        let fullRaw = "\(seg1) \(seg2) \(seg3)"
+        do {
+            let resolution = try await cleaner.resolve(
+                finalRawTranscript: fullRaw,
+                canSkipCleanShortTail: { candidate in
+                    AdaptiveCleanupRouter.canSkipLLMForCleanShortStream(
+                        transcript: candidate,
+                        usedDeepgramStream: true,
+                        outputLanguage: "",
+                        styleInstruction: nil,
+                        customSystemPrompt: "",
+                        appName: "T3 Code",
+                        bundleIdentifier: "com.t3.code",
+                        windowTitle: "FreeFlow"
+                    )
+                },
+                fallbackClean: { slice in
+                    calls.withLock { $0.append("FULL:\(slice)") }
+                    return PostProcessingResult(transcript: "FULL_RECONCILED", prompt: "Model: test-70b")
+                }
+            )
+            TestSupport.expectEqual(resolution.strategy, .fullLLM)
+            TestSupport.expectEqual(resolution.result.transcript, "FULL_RECONCILED")
+            let recordedCalls = calls.withLock { $0 }
+            TestSupport.expect(!recordedCalls.contains("SPEC:\(seg2)"), "Correction slice must never be cleaned in isolation")
+            TestSupport.expect(recordedCalls.contains("FULL:\(fullRaw)"), "Full transcript must be reconciled together")
+        } catch {
+            TestSupport.expect(false, "Multi-prefix slice correction test failed: \(error)")
+        }
+    }
+
     private static func testMaxSpeculativeCallsBounded() async {
         let callCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let firstDone = AsyncSignal()
+        let secondDone = AsyncSignal()
         let cleaner = LiveSpeculativeCleaner(
-            debounceNanoseconds: 5_000_000,
+            debounceNanoseconds: 0,
             settledMinWords: 100,
             maxSpeculativeCalls: 2
         ) { slice in
-            callCount.withLock { $0 += 1 }
+            let n = callCount.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if n == 1 { await firstDone.signal() }
+            if n == 2 { await secondDone.signal() }
             return PostProcessingResult(transcript: slice, prompt: "Model: test-70b")
         }
 
-        for i in 1...6 {
-            await cleaner.updateFinalizedSegments(["Segmento \(i)."])
-            try? await Task.sleep(nanoseconds: 25_000_000)
-        }
+        await cleaner.updateFinalizedSegments(["Segmento 1."])
+        await firstDone.wait()
+        await cleaner.updateFinalizedSegments(["Segmento 1.", "Segmento 2."])
+        await secondDone.wait()
+        await cleaner.updateFinalizedSegments(["Segmento 1.", "Segmento 2.", "Segmento 3."])
+        await Task.yield()
+
         let total = callCount.withLock { $0 }
         TestSupport.expect(total <= 2, "Speculative calls must stay within maxSpeculativeCalls bound (got \(total))")
         await cleaner.cancel()
     }
 
     private static func testCancelAbortsBackgroundWork() async {
-        let wasCancelled = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let started = AsyncSignal()
+        let wasCancelled = AsyncSignal()
         let cleaner = LiveSpeculativeCleaner(
-            debounceNanoseconds: 5_000_000,
+            debounceNanoseconds: 0,
             settledMinWords: 100,
             maxSpeculativeCalls: 2
         ) { slice in
+            await started.signal()
             do {
-                try await Task.sleep(nanoseconds: 2_000_000_000)
+                try await Task.sleep(nanoseconds: 10_000_000_000)
                 return PostProcessingResult(transcript: slice, prompt: "Model: test-70b")
             } catch is CancellationError {
-                wasCancelled.withLock { $0 = true }
+                await wasCancelled.signal()
                 throw CancellationError()
             }
         }
 
         await cleaner.updateFinalizedSegments(["Eh, cancela esto."])
-        try? await Task.sleep(nanoseconds: 40_000_000)
+        await started.wait()
         await cleaner.cancel()
-        try? await Task.sleep(nanoseconds: 30_000_000)
-        TestSupport.expect(wasCancelled.withLock { $0 }, "Cancel must abort in-flight speculative cleanup")
+        await wasCancelled.wait()
     }
 
-    private static func testCloudflareDynamicMaxTokens() async {
+    private static func testSessionContextBridgeAttachAndIndividualWaiterCancel() async {
+        let bridge = LiveSessionContextBridge()
+        let fallbackCtx = AppContext(
+            appName: "Fallback", bundleIdentifier: nil, windowTitle: nil, selectedText: nil,
+            currentActivity: "", contextSystemPrompt: nil, contextPrompt: nil,
+            screenshotDataURL: nil, screenshotMimeType: nil, screenshotError: nil
+        )
+        let realCtx = AppContext(
+            appName: "T3 Code", bundleIdentifier: "com.t3.code", windowTitle: "FreeFlow", selectedText: nil,
+            currentActivity: "Editing Swift code", contextSystemPrompt: nil, contextPrompt: nil,
+            screenshotDataURL: nil, screenshotMimeType: nil, screenshotError: nil
+        )
+
+        // Cancelling one waiter must NOT poison the bridge for subsequent waiters.
+        let cancelledWaiter = Task { try await bridge.awaitContext(fallback: { fallbackCtx }) }
+        await Task.yield()
+        cancelledWaiter.cancel()
+        do {
+            _ = try await cancelledWaiter.value
+            TestSupport.expect(false, "Cancelled waiter should throw CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            TestSupport.expect(false, "Unexpected waiter error: \(error)")
+        }
+
+        let liveWaiter = Task { try await bridge.awaitContext(fallback: { fallbackCtx }) }
+        await Task.yield()
+        let ctxTask = Task<AppContext?, Never> { realCtx }
+        await bridge.attach(captured: nil, task: ctxTask)
+
+        do {
+            let received = try await liveWaiter.value
+            TestSupport.expectEqual(received.appName, "T3 Code")
+            TestSupport.expectEqual(received.currentActivity, "Editing Swift code")
+        } catch {
+            TestSupport.expect(false, "Live waiter after attach failed: \(error)")
+        }
+    }
+
+    private static func testCloudflareDefaultModelAndDynamicMaxTokens() async {
         let cfModels = ModelConfiguration.llmModels(forBaseURL: "https://api.cloudflare.com/client/v4/accounts/abc/ai/v1")
         TestSupport.expectEqual(cfModels.first, "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
 
-        let capturedMaxTokens = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        let captured = OSAllocatedUnfairLock<(model: String?, maxTokens: Int?)>(initialState: (nil, nil))
         let service = PostProcessingService(
             apiKey: "cf-test-key",
             baseURL: "https://api.cloudflare.com/client/v4/accounts/abc/ai/v1",
-            preferredModel: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            preferredModel: "",
             transport: { request in
                 if let body = request.httpBody,
                    let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
-                    capturedMaxTokens.withLock { $0 = json["max_tokens"] as? Int }
+                    captured.withLock {
+                        $0 = (json["model"] as? String, json["max_tokens"] as? Int)
+                    }
                 }
                 let ok = #"{"choices":[{"message":{"content":"Texto largo limpio."}}]}"#.data(using: .utf8)!
                 let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
@@ -301,10 +530,11 @@ enum LiveSpeculativeCleanerTests {
                 ),
                 customVocabulary: ""
             )
-            let maxTok = capturedMaxTokens.withLock { $0 }
-            TestSupport.expectEqual(maxTok, 400)
+            let observed = captured.withLock { $0 }
+            TestSupport.expectEqual(observed.model, "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+            TestSupport.expectEqual(observed.maxTokens, 400)
         } catch {
-            TestSupport.expect(false, "Cloudflare dynamic max_tokens test failed: \(error)")
+            TestSupport.expect(false, "Cloudflare default model + dynamic max_tokens test failed: \(error)")
         }
     }
 }

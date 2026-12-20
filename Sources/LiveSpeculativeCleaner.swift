@@ -82,8 +82,13 @@ enum AdaptiveCleanupRouter {
         if phraseCorrectionTriggers.contains(where: { containsWholePhrase(norm, phrase: $0) }) {
             return true
         }
-        // Mid-sentence explicit negation correction: "martes, no, jueves"
-        if norm.contains(", no,") || norm.contains("— no ") || norm.contains(" - no ") {
+        // Mid-sentence or cross-sentence explicit negation correction:
+        // "martes, no, jueves" / "Quedamos el martes. No, el jueves." / "martes. No el jueves."
+        let negationSeparators = [
+            ", no,", ", no ", "— no ", " - no ",
+            ". no,", ". no ", "? no,", "! no,", "; no,", "; no ",
+        ]
+        if negationSeparators.contains(where: { norm.contains($0) }) {
             return true
         }
         return false
@@ -279,6 +284,11 @@ actor LiveSpeculativeCleaner {
         canSkipCleanShortTail: @Sendable (String) -> Bool,
         fallbackClean: CleanOperation
     ) async throws -> Resolution {
+        guard !cancelled else {
+            throw CancellationError()
+        }
+        try Task.checkCancellation()
+
         debounceTask?.cancel()
         debounceTask = nil
 
@@ -294,22 +304,33 @@ actor LiveSpeculativeCleaner {
             return Resolution(result: wholeCompleted.result, strategy: .speculativeCompletedHit)
         }
 
-        // Path 2: exact in-flight speculative hit -> await the work already in progress.
+        // Path 2: exact in-flight speculative hit -> keep task stored while awaiting so a
+        // concurrent `cancel()` still cancels the underlying LLM request immediately.
         if let inFlight = wholeInFlight, inFlight.rawText == trimmedFinal {
-            wholeInFlight = nil
             do {
                 let res = try await withTaskCancellationHandler {
                     try await inFlight.task.value
                 } onCancel: {
                     inFlight.task.cancel()
                 }
+                if wholeInFlight?.rawText == trimmedFinal {
+                    wholeInFlight = nil
+                }
+                guard !cancelled else { throw CancellationError() }
                 try Task.checkCancellation()
                 cancelAllBackgroundTasks()
                 return Resolution(result: res, strategy: .speculativeInFlightHit)
             } catch is CancellationError {
+                if wholeInFlight?.rawText == trimmedFinal {
+                    wholeInFlight = nil
+                }
                 cancelAllBackgroundTasks()
                 throw CancellationError()
             } catch {
+                if wholeInFlight?.rawText == trimmedFinal {
+                    wholeInFlight = nil
+                }
+                guard !cancelled else { throw CancellationError() }
                 // Fall through to settled prefix or fresh fallbackClean on transient speculative error.
             }
         } else {
@@ -317,28 +338,41 @@ actor LiveSpeculativeCleaner {
             wholeInFlight = nil
         }
 
-        // Path 3: if an in-flight prefix covers a clean prefix of trimmedFinal and the tail has
-        // no self-correction cue, await it so we don't discard already-in-flight LLM work.
+        // Path 3: if an in-flight prefix covers a clean prefix of trimmedFinal and neither
+        // the slice nor the tail has a self-correction cue, await it while keeping it stored
+        // so concurrent `cancel()` can still abort it.
         if let pendingPrefix = prefixInFlight {
             let candidateRaw = Self.joinParts([settledRawText, pendingPrefix.rawSlice])
-            if let tail = Self.extractSafeTail(full: trimmedFinal, prefix: candidateRaw),
+            let sliceHasCorrection = !settledRawText.isEmpty && AdaptiveCleanupRouter.startsWithSelfCorrectionCue(pendingPrefix.rawSlice)
+            if !sliceHasCorrection,
+               let tail = Self.extractSafeTail(full: trimmedFinal, prefix: candidateRaw),
                !AdaptiveCleanupRouter.startsWithSelfCorrectionCue(tail) {
-                prefixInFlight = nil
                 do {
                     let sliceResult = try await withTaskCancellationHandler {
                         try await pendingPrefix.task.value
                     } onCancel: {
                         pendingPrefix.task.cancel()
                     }
+                    if prefixInFlight?.endIndex == pendingPrefix.endIndex {
+                        prefixInFlight = nil
+                    }
+                    guard !cancelled else { throw CancellationError() }
                     try Task.checkCancellation()
                     settledSegmentCount = pendingPrefix.endIndex
                     settledRawText = candidateRaw
                     settledCleanedText = Self.joinParts([settledCleanedText, sliceResult.transcript])
                     settledPrompt = sliceResult.prompt
                 } catch is CancellationError {
+                    if prefixInFlight?.endIndex == pendingPrefix.endIndex {
+                        prefixInFlight = nil
+                    }
                     cancelAllBackgroundTasks()
                     throw CancellationError()
                 } catch {
+                    if prefixInFlight?.endIndex == pendingPrefix.endIndex {
+                        prefixInFlight = nil
+                    }
+                    guard !cancelled else { throw CancellationError() }
                     // Ignore transient speculative prefix failure; resolve falls back cleanly.
                 }
             } else {
@@ -346,6 +380,11 @@ actor LiveSpeculativeCleaner {
                 prefixInFlight = nil
             }
         }
+
+        guard !cancelled else {
+            throw CancellationError()
+        }
+        try Task.checkCancellation()
 
         // Reuse settled prefix if trimmedFinal starts with it and the remaining tail is not a self-correction.
         if !settledRawText.isEmpty,
@@ -428,13 +467,24 @@ actor LiveSpeculativeCleaner {
         }
         guard let endIndex = chosenEnd else { return }
 
+        let rawSlice = DeepgramRealtimeService.join(Array(segments[settledSegmentCount..<endIndex]))
+        guard !rawSlice.isEmpty else { return }
+
+        // If we already settled an earlier prefix and the newly added slice itself contains a
+        // self-correction cue, it may be correcting that earlier prefix: invalidate the settled
+        // prefix instead of cleaning the slice in isolation.
+        if settledSegmentCount > 0 && AdaptiveCleanupRouter.startsWithSelfCorrectionCue(rawSlice) {
+            settledSegmentCount = 0
+            settledRawText = ""
+            settledCleanedText = ""
+            settledPrompt = ""
+            return
+        }
+
         let trailingText = DeepgramRealtimeService.join(Array(segments[endIndex...]))
         if AdaptiveCleanupRouter.startsWithSelfCorrectionCue(trailingText) {
             return
         }
-
-        let rawSlice = DeepgramRealtimeService.join(Array(segments[settledSegmentCount..<endIndex]))
-        guard !rawSlice.isEmpty else { return }
 
         speculativeCallsLaunched += 1
         let cleanOp = clean
@@ -537,5 +587,73 @@ actor LiveSpeculativeCleaner {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+    }
+}
+
+/// Bridges the async `startContextCapture()` started after audio capture opens into
+/// `LiveSpeculativeCleaner` so speculative LLM cleanups always receive the real recording
+/// `AppContext` (never an uninitialized nil snapshot) and unblock immediately on cancel.
+actor LiveSessionContextBridge {
+    private var attached = false
+    private var cancelled = false
+    private var capturedContext: AppContext?
+    private var contextTask: Task<AppContext?, Never>?
+    private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+
+    func attach(captured: AppContext?, task: Task<AppContext?, Never>?) {
+        guard !cancelled else { return }
+        attached = true
+        capturedContext = captured
+        contextTask = task
+        let pending = Array(waiters.values)
+        waiters.removeAll(keepingCapacity: false)
+        for waiter in pending {
+            waiter.resume()
+        }
+    }
+
+    func cancel() {
+        cancelled = true
+        let pending = Array(waiters.values)
+        waiters.removeAll(keepingCapacity: false)
+        for waiter in pending {
+            waiter.resume(throwing: CancellationError())
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        if let waiter = waiters.removeValue(forKey: id) {
+            waiter.resume(throwing: CancellationError())
+        }
+    }
+
+    func awaitContext(fallback: @Sendable () -> AppContext) async throws -> AppContext {
+        if cancelled { throw CancellationError() }
+        try Task.checkCancellation()
+        if !attached {
+            let waiterID = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    if cancelled || Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else if attached {
+                        continuation.resume()
+                    } else {
+                        waiters[waiterID] = continuation
+                    }
+                }
+            } onCancel: {
+                Task { await self.cancelWaiter(id: waiterID) }
+            }
+        }
+        if cancelled { throw CancellationError() }
+        try Task.checkCancellation()
+        if let capturedContext {
+            return capturedContext
+        }
+        if let contextTask, let resolved = await contextTask.value {
+            return resolved
+        }
+        return fallback()
     }
 }
