@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 private actor ValidationRequestRecorder {
     private(set) var requests: [URLRequest] = []
@@ -386,20 +387,27 @@ enum TranscriptionServiceTests {
         }
 
         // 4. Full 100ms chunks + residual tail flushed in FIFO order before CloseStream; confirmed normalClosure resolves accumulated segments.
+        let liveSnapshots = OSAllocatedUnfairLock<[[String]]>(initialState: [])
         let chunkConn = MockDeepgramConnection()
         chunkConn.onCloseStream = { conn in
-            conn.push(.success(#"{"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"Primera parte."}]}}"#))
             conn.push(.success(#"{"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"Segunda parte."}]}}"#))
             conn.setCloseCode(.normalClosure)
             conn.push(.failure(URLError(.networkConnectionLost))) // clean WebSocket normalClosure EOF after CloseStream
         }
         let chunkService = DeepgramRealtimeService(
             config: .init(baseURL: "https://api.eu.deepgram.com/v1", apiKey: "test-key", model: "nova-3", language: "es", vocabularyPrompt: nil),
-            connectionFactory: { _ in chunkConn }
+            connectionFactory: { _ in chunkConn },
+            onFinalTranscript: { snapshot in
+                liveSnapshots.withLock { $0.append(snapshot) }
+            }
         )
         do {
             try chunkService.start()
             chunkService.appendPCM16(Array(repeating: 400, count: 2000)) // 4000 bytes -> 3200 chunk + 800 tail
+            chunkConn.push(.success(#"{"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"Primera parte."}]}}"#))
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            let observedSnapshots = liveSnapshots.withLock { $0 }
+            TestSupport.expectEqual(observedSnapshots, [["Primera parte."]])
             let text = try await chunkService.finalizeAndAwaitTranscript(timeoutSeconds: 2)
             TestSupport.expectEqual(text, "Primera parte. Segunda parte.")
             TestSupport.expectEqual(chunkConn.sent, [.audio(3200), .audio(800), .text(#"{"type":"CloseStream"}"#)])
