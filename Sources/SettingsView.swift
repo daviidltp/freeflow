@@ -458,7 +458,7 @@ struct ProviderSettingsFields: View {
                 "Stream audio while recording (realtime)",
                 isOn: $appState.realtimeStreamingEnabled
             )
-            Text("Streams audio while you speak over Deepgram's /v1/listen or an OpenAI-compatible /v1/realtime WebSocket. Audio is sent to the provider during recording even if you later cancel.")
+            Text("Streams audio while you speak over Deepgram's /v1/listen or an OpenAI-compatible /v1/realtime WebSocket, and may pre-clean finalized Deepgram phrases in the background. Audio and finalized phrases are sent during recording even if you later cancel.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
