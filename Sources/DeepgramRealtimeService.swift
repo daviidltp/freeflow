@@ -111,7 +111,6 @@ final class DeepgramRealtimeService: @unchecked Sendable {
 
     private let config: Configuration
     private let connectionFactory: ConnectionFactory
-    private let onFinalTranscript: (@Sendable ([String]) -> Void)?
     private let stateQueue = DispatchQueue(label: "com.zachlatta.freeflow.deepgram.realtime")
     private var connection: (any DeepgramWebSocketConnection)?
     private var receiveTask: Task<Void, Never>?
@@ -136,14 +135,12 @@ final class DeepgramRealtimeService: @unchecked Sendable {
 
     init(
         config: Configuration,
-        connectionFactory: ConnectionFactory? = nil,
-        onFinalTranscript: (@Sendable ([String]) -> Void)? = nil
+        connectionFactory: ConnectionFactory? = nil
     ) {
         self.config = config
         self.connectionFactory = connectionFactory ?? { request in
             URLSessionDeepgramConnection(task: Self.sharedSession.webSocketTask(with: request))
         }
-        self.onFinalTranscript = onFinalTranscript
         let host = URL(string: config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host
         self.effectiveModel = TranscriptionService.effectiveModel(for: config.model, host: host)
     }
@@ -553,14 +550,10 @@ final class DeepgramRealtimeService: @unchecked Sendable {
         }
 
         var completedTranscript: String?
-        var segmentsSnapshot: [String]?
         stateQueue.sync {
             guard !terminated else { return }
             if event.isFinal && !event.transcript.isEmpty {
                 finalSegments.append(event.transcript)
-                if !closeStreamRequested {
-                    segmentsSnapshot = finalSegments
-                }
             }
             if event.fromFinalize || event.isMetadata {
                 if closeStreamSent {
@@ -574,8 +567,6 @@ final class DeepgramRealtimeService: @unchecked Sendable {
         }
         if let completedTranscript {
             terminate(with: .success(completedTranscript))
-        } else if let segmentsSnapshot {
-            onFinalTranscript?(segmentsSnapshot)
         }
     }
 

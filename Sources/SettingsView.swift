@@ -462,15 +462,6 @@ struct ProviderSettingsFields: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            Toggle(
-                "Pre-clean finalized phrases while recording (speculative LLM)",
-                isOn: $appState.liveSpeculativeCleanupEnabled
-            )
-            .disabled(!appState.realtimeStreamingEnabled)
-            Text("Opt-in: sends finalized Deepgram phrases to the cleanup LLM while you speak so stop-to-paste stays near-instant. Phrases are sent during recording even if you later cancel.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
             VStack(alignment: .leading, spacing: 6) {
                 Text("Realtime Transcription Model")
                     .font(.caption.weight(.semibold))
