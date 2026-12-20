@@ -34,8 +34,10 @@ enum LiveSpeculativeCleanerTests {
         await testSpeculativeCompletedHit()
         await testSpeculativeInFlightHit()
         await testCancelWhileResolveAwaitsInFlight()
+        await testCancelAbortsFallbackClean()
         await testResolveAfterCancelThrowsImmediately()
         await testSettledPrefixWithCleanShortTail()
+        await testInFlightPrefixNeverDuplicatedWhenResolved()
         await testSettledPrefixDiscardedOnSelfCorrectionTail()
         await testMultiPrefixExpansionInvalidatedOnSliceSelfCorrection()
         await testMaxSpeculativeCallsBounded()
@@ -163,6 +165,7 @@ enum LiveSpeculativeCleanerTests {
         await cleaner.updateFinalizedSegments(["Eh, cambia esto."])
         await started.wait()
 
+        let enteredInFlightAwait = AsyncSignal()
         let resolveTask = Task {
             try await cleaner.resolve(
                 finalRawTranscript: "Eh, cambia esto.",
@@ -170,9 +173,11 @@ enum LiveSpeculativeCleanerTests {
                 fallbackClean: { slice in
                     calls.withLock { $0.append("FALLBACK:\(slice)") }
                     return PostProcessingResult(transcript: "FALLBACK(\(slice))", prompt: "Model: test-70b")
-                }
+                },
+                onAwaitInFlight: { Task { await enteredInFlightAwait.signal() } }
             )
         }
+        await enteredInFlightAwait.wait()
         await release.signal()
 
         do {
@@ -207,16 +212,16 @@ enum LiveSpeculativeCleanerTests {
         await cleaner.updateFinalizedSegments(["Eh, espera un momento."])
         await started.wait()
 
+        let enteredInFlightAwait = AsyncSignal()
         let resolveTask = Task {
             try await cleaner.resolve(
                 finalRawTranscript: "Eh, espera un momento.",
                 canSkipCleanShortTail: { _ in false },
-                fallbackClean: { PostProcessingResult(transcript: $0, prompt: "Model: test-70b") }
+                fallbackClean: { PostProcessingResult(transcript: $0, prompt: "Model: test-70b") },
+                onAwaitInFlight: { Task { await enteredInFlightAwait.signal() } }
             )
         }
-        // Give resolveTask a chance to enter the actor and suspend on wholeInFlight.task.value,
-        // then call cancel() concurrently on the cleaner actor.
-        await Task.yield()
+        await enteredInFlightAwait.wait()
         await cleaner.cancel()
         await cancelledInsideClean.wait()
 
@@ -227,6 +232,48 @@ enum LiveSpeculativeCleanerTests {
             // Expected.
         } catch {
             TestSupport.expect(false, "Unexpected error on concurrent cancel during resolve: \(error)")
+        }
+    }
+
+    private static func testCancelAbortsFallbackClean() async {
+        let fallbackStarted = AsyncSignal()
+        let fallbackCancelled = AsyncSignal()
+        let cleaner = LiveSpeculativeCleaner(
+            debounceNanoseconds: 10_000_000_000,
+            settledMinWords: 100,
+            maxSpeculativeCalls: 2
+        ) { slice in
+            PostProcessingResult(transcript: slice, prompt: "Model: test-70b")
+        }
+
+        let resolveTask = Task {
+            try await cleaner.resolve(
+                finalRawTranscript: "Eh, frase que va a fallback.",
+                canSkipCleanShortTail: { _ in false },
+                fallbackClean: { slice in
+                    await fallbackStarted.signal()
+                    do {
+                        try await Task.sleep(nanoseconds: 10_000_000_000)
+                        return PostProcessingResult(transcript: slice, prompt: "Model: test-70b")
+                    } catch is CancellationError {
+                        await fallbackCancelled.signal()
+                        throw CancellationError()
+                    }
+                }
+            )
+        }
+
+        await fallbackStarted.wait()
+        await cleaner.cancel()
+        await fallbackCancelled.wait()
+
+        do {
+            _ = try await resolveTask.value
+            TestSupport.expect(false, "resolve() must throw CancellationError when fallbackClean is cancelled")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            TestSupport.expect(false, "Unexpected error on fallbackClean cancel: \(error)")
         }
     }
 
@@ -298,6 +345,46 @@ enum LiveSpeculativeCleanerTests {
             TestSupport.expectEqual(recordedCalls, [longSentence])
         } catch {
             TestSupport.expect(false, "Settled prefix + clean tail failed: \(error)")
+        }
+    }
+
+    private static func testInFlightPrefixNeverDuplicatedWhenResolved() async {
+        let prefixStarted = AsyncSignal()
+        let releasePrefix = AsyncSignal()
+        let longSentence = "Estuve revisando todo el sistema de streaming en vivo de Deepgram y funciona extremadamente rápido en el servidor europeo."
+        let tail = "Súbelo a main ahora."
+
+        let cleaner = LiveSpeculativeCleaner(
+            debounceNanoseconds: 10_000_000_000,
+            settledMinWords: 15,
+            maxSpeculativeCalls: 4
+        ) { _ in
+            await prefixStarted.signal()
+            await releasePrefix.wait()
+            return PostProcessingResult(transcript: "ONCE_ONLY", prompt: "Model: test-70b")
+        }
+
+        await cleaner.updateFinalizedSegments([longSentence, tail])
+        await prefixStarted.wait()
+
+        let enteredPrefixAwait = AsyncSignal()
+        let resolveTask = Task {
+            try await cleaner.resolve(
+                finalRawTranscript: "\(longSentence) \(tail)",
+                canSkipCleanShortTail: { _ in true },
+                fallbackClean: { PostProcessingResult(transcript: $0, prompt: "Model: test-70b") },
+                onAwaitInFlight: { Task { await enteredPrefixAwait.signal() } }
+            )
+        }
+        await enteredPrefixAwait.wait()
+        await releasePrefix.signal()
+
+        do {
+            let resolution = try await resolveTask.value
+            TestSupport.expectEqual(resolution.strategy, .settledPrefixPlusCleanTail)
+            TestSupport.expectEqual(resolution.result.transcript, "ONCE_ONLY \(tail)")
+        } catch {
+            TestSupport.expect(false, "In-flight prefix single-incorporation test failed: \(error)")
         }
     }
 

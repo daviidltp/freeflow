@@ -232,6 +232,7 @@ actor LiveSpeculativeCleaner {
     private var settledCleanedText = ""
     private var settledPrompt = ""
     private var prefixInFlight: (endIndex: Int, rawSlice: String, task: Task<PostProcessingResult, Error>)?
+    private var fallbackInFlightTask: Task<PostProcessingResult, Error>?
 
     init(
         debounceNanoseconds: UInt64 = defaultDebounceNanoseconds,
@@ -282,7 +283,8 @@ actor LiveSpeculativeCleaner {
     func resolve(
         finalRawTranscript: String,
         canSkipCleanShortTail: @Sendable (String) -> Bool,
-        fallbackClean: CleanOperation
+        fallbackClean: @escaping CleanOperation,
+        onAwaitInFlight: (@Sendable () -> Void)? = nil
     ) async throws -> Resolution {
         guard !cancelled else {
             throw CancellationError()
@@ -307,6 +309,7 @@ actor LiveSpeculativeCleaner {
         // Path 2: exact in-flight speculative hit -> keep task stored while awaiting so a
         // concurrent `cancel()` still cancels the underlying LLM request immediately.
         if let inFlight = wholeInFlight, inFlight.rawText == trimmedFinal {
+            onAwaitInFlight?()
             do {
                 let res = try await withTaskCancellationHandler {
                     try await inFlight.task.value
@@ -347,21 +350,25 @@ actor LiveSpeculativeCleaner {
             if !sliceHasCorrection,
                let tail = Self.extractSafeTail(full: trimmedFinal, prefix: candidateRaw),
                !AdaptiveCleanupRouter.startsWithSelfCorrectionCue(tail) {
+                onAwaitInFlight?()
                 do {
                     let sliceResult = try await withTaskCancellationHandler {
                         try await pendingPrefix.task.value
                     } onCancel: {
                         pendingPrefix.task.cancel()
                     }
-                    if prefixInFlight?.endIndex == pendingPrefix.endIndex {
-                        prefixInFlight = nil
+                    guard !cancelled else {
+                        clearFailedPrefix(endIndex: pendingPrefix.endIndex)
+                        throw CancellationError()
                     }
-                    guard !cancelled else { throw CancellationError() }
                     try Task.checkCancellation()
-                    settledSegmentCount = pendingPrefix.endIndex
-                    settledRawText = candidateRaw
-                    settledCleanedText = Self.joinParts([settledCleanedText, sliceResult.transcript])
-                    settledPrompt = sliceResult.prompt
+                    // Idempotent: if the background watcher already recorded this prefix while we
+                    // were suspended, recordSettledPrefix is a no-op so the prefix is never duplicated.
+                    recordSettledPrefix(
+                        endIndex: pendingPrefix.endIndex,
+                        rawSlice: pendingPrefix.rawSlice,
+                        result: sliceResult
+                    )
                 } catch is CancellationError {
                     if prefixInFlight?.endIndex == pendingPrefix.endIndex {
                         prefixInFlight = nil
@@ -403,7 +410,7 @@ actor LiveSpeculativeCleaner {
                     strategy: .settledPrefixPlusCleanTail
                 )
             }
-            let tailResult = try await fallbackClean(tailRaw)
+            let tailResult = try await runFallbackClean(tailRaw, using: fallbackClean)
             let stitched = Self.joinParts([settledCleanedText, tailResult.transcript])
             return Resolution(
                 result: PostProcessingResult(transcript: stitched, prompt: tailResult.prompt),
@@ -423,7 +430,7 @@ actor LiveSpeculativeCleaner {
         }
 
         // Path 5: standard full LLM cleanup.
-        let fullResult = try await fallbackClean(trimmedFinal)
+        let fullResult = try await runFallbackClean(trimmedFinal, using: fallbackClean)
         return Resolution(result: fullResult, strategy: .fullLLM)
     }
 
@@ -434,6 +441,31 @@ actor LiveSpeculativeCleaner {
 
     // MARK: - Private helpers
 
+    private func runFallbackClean(
+        _ slice: String,
+        using fallbackClean: @escaping CleanOperation
+    ) async throws -> PostProcessingResult {
+        guard !cancelled else { throw CancellationError() }
+        try Task.checkCancellation()
+        let task = Task<PostProcessingResult, Error> {
+            try await fallbackClean(slice)
+        }
+        fallbackInFlightTask = task
+        defer {
+            if fallbackInFlightTask == task {
+                fallbackInFlightTask = nil
+            }
+        }
+        let result = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        guard !cancelled else { throw CancellationError() }
+        try Task.checkCancellation()
+        return result
+    }
+
     private func cancelAllBackgroundTasks() {
         debounceTask?.cancel()
         debounceTask = nil
@@ -441,6 +473,8 @@ actor LiveSpeculativeCleaner {
         wholeInFlight = nil
         prefixInFlight?.task.cancel()
         prefixInFlight = nil
+        fallbackInFlightTask?.cancel()
+        fallbackInFlightTask = nil
     }
 
     private func maybeLaunchSettledPrefix(for segments: [String]) {
@@ -509,7 +543,7 @@ actor LiveSpeculativeCleaner {
     }
 
     private func recordSettledPrefix(endIndex: Int, rawSlice: String, result: PostProcessingResult) {
-        guard !cancelled, prefixInFlight?.endIndex == endIndex else { return }
+        guard !cancelled, prefixInFlight?.endIndex == endIndex, endIndex > settledSegmentCount else { return }
         prefixInFlight = nil
         settledSegmentCount = endIndex
         settledRawText = Self.joinParts([settledRawText, rawSlice])
