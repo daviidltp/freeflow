@@ -9,8 +9,8 @@ private let incrementalLog = OSLog(subsystem: "com.zachlatta.freeflow", category
 struct PauseChunker {
     static let sampleRate = 16_000
     static let frameSamples = 320 // 20 ms
-    static let minimumChunkSamples = 15 * sampleRate
-    static let minimumPauseFrames = 30 // 0,6 s
+    static let minimumChunkSamples = 25 * sampleRate // 25 s (keeps <30s dictations to 1 request)
+    static let minimumPauseFrames = 25 // 0,5 s
     static let silenceFloor = 150.0
     static let silenceRatio = 0.1
 
@@ -50,12 +50,12 @@ struct PauseChunker {
 }
 
 /// Transcribe por trozos mientras se habla, para que al soltar solo quede el final.
-/// Cada trozo lleva como pista el final del anterior. Si algo falla, transcribe la
-/// grabación entera como siempre.
+/// Mantiene en memoria únicamente el trozo pendiente (memoria acotada en grabaciones largas)
+/// y comprime cada envío a M4A en proveedores compatibles sin crear WAVs temporales en disco.
 final class IncrementalTranscriber: @unchecked Sendable {
-    /// Un final más corto se transcribe junto con el trozo anterior: con audios tan
-    /// cortos Whisper se inventa frases como "Thank you".
-    static let minimumTailSamples = 8 * PauseChunker.sampleRate
+    /// Un final más corto (con voz) se transcribe junto con el trozo anterior para evitar
+    /// alucinaciones y peticiones extra. Si el final es silencio digital puro, se omite.
+    static let minimumTailSamples = 5 * PauseChunker.sampleRate
 
     private struct Chunk {
         let end: Int
@@ -74,27 +74,48 @@ final class IncrementalTranscriber: @unchecked Sendable {
         self.service = service
     }
 
+    var effectiveTranscriptionModel: String {
+        service.effectiveTranscriptionModel
+    }
+
     /// Se llama en la cola de captura con las muestras en el mismo orden que el WAV.
     func append(_ samples: [Int16]) {
+        var readyAudio: [(audio: [Int16], cut: Int, previous: Task<String, Error>?)] = []
         lock.lock()
-        defer { lock.unlock() }
-        guard !isClosed else { return }
+        guard !isClosed else {
+            lock.unlock()
+            return
+        }
         pending.append(contentsOf: samples)
         for cut in chunker.append(samples) {
             let count = cut - pendingStart
+            guard count > 0, count <= pending.count else { continue }
             let audio = Array(pending.prefix(count))
             pending.removeFirst(count)
             pendingStart = cut
             let previous = chunks.last?.task
+            let compressToM4A = service.supportsCompressedUpload
             let service = service
             let task = Task<String, Error> {
                 let previousText = try await previous?.value
-                let url = try Self.writeTemporaryWAV(audio)
-                defer { try? FileManager.default.removeItem(at: url) }
-                return try await service.transcribe(fileURL: url, previousText: previousText)
+                let payload = AudioUploadCompressor.preparePayload(
+                    samples: audio,
+                    trimSilence: true,
+                    compressToM4A: compressToM4A
+                )
+                guard payload.hasSpeech else { return "" }
+                return try await service.transcribe(
+                    audioData: payload.data,
+                    fileName: payload.fileName,
+                    audioSeconds: payload.audioSeconds,
+                    previousText: previousText
+                )
             }
             chunks.append(Chunk(end: cut, task: task))
+            readyAudio.append((audio, cut, previous))
         }
+        lock.unlock()
+        _ = readyAudio
     }
 
     func cancel() {
@@ -106,35 +127,96 @@ final class IncrementalTranscriber: @unchecked Sendable {
         tasks.forEach { $0.cancel() }
     }
 
-    /// Une los trozos ya transcritos con el final de `recordingURL`, el WAV completo.
+    /// Une los trozos ya transcritos con el final pendiente en memoria; solo relee
+    /// `recordingURL` si hay que descartar el último trozo o reintentar la grabación completa.
     func finish(recordingURL: URL) async throws -> String {
-        let chunks: [Chunk] = lock.withLock {
+        let (chunks, trailingSamples, totalSamples): ([Chunk], [Int16], Int) = lock.withLock {
             isClosed = true
-            pending = []
-            return self.chunks
+            let capturedPending = self.pending
+            let total = self.pendingStart + capturedPending.count
+            self.pending = []
+            return (self.chunks, capturedPending, total)
         }
+        let compressToM4A = service.supportsCompressedUpload
         return try await withTaskCancellationHandler {
-            let samples = chunks.isEmpty ? [] : (try? Self.readSamples(recordingURL)) ?? []
+            // Short recording with no chunks: upload the bounded in-memory buffer directly.
+            if chunks.isEmpty {
+                if !trailingSamples.isEmpty {
+                    let payload = AudioUploadCompressor.preparePayload(
+                        samples: trailingSamples,
+                        trimSilence: true,
+                        compressToM4A: compressToM4A
+                    )
+                    guard payload.hasSpeech else { return "" }
+                    return try await service.transcribe(
+                        audioData: payload.data,
+                        fileName: payload.fileName,
+                        audioSeconds: payload.audioSeconds
+                    )
+                }
+                return try await service.transcribe(fileURL: recordingURL)
+            }
+
+            // Fast path: if trailing audio after the last cut is pure digital silence,
+            // skip the final upload and return the already-transcribed chunks.
+            let trimmedTail = AudioUploadCompressor.trimSilence(trailingSamples)
+            if !trimmedTail.hasSpeech {
+                do {
+                    var texts: [String] = []
+                    for chunk in chunks {
+                        texts.append(try await chunk.task.value)
+                    }
+                    os_log(.info, log: incrementalLog, "silent tail after %d chunks — skipped final upload", chunks.count)
+                    return Self.join(texts)
+                } catch {
+                    try Task.checkCancellation()
+                    os_log(.error, log: incrementalLog, "silent-tail chunk join failed, using full recording")
+                    chunks.forEach { $0.task.cancel() }
+                    return try await service.transcribe(fileURL: recordingURL)
+                }
+            }
+
             let kept = Self.keptChunkCount(
                 cuts: chunks.map(\.end),
-                totalSamples: samples.count,
+                totalSamples: totalSamples,
                 minimumTailSamples: Self.minimumTailSamples
             )
             chunks[kept...].forEach { $0.task.cancel() }
-            guard kept > 0 else { return try await service.transcribe(fileURL: recordingURL) }
+            guard kept > 0 else {
+                return try await service.transcribe(fileURL: recordingURL)
+            }
+
             do {
                 var texts: [String] = []
                 for chunk in chunks[..<kept] {
                     texts.append(try await chunk.task.value)
                 }
-                let tailURL = try Self.writeTemporaryWAV(Array(samples[chunks[kept - 1].end...]))
-                defer { try? FileManager.default.removeItem(at: tailURL) }
-                texts.append(try await service.transcribe(fileURL: tailURL, previousText: texts.last))
+                let tailSamples: [Int16]
+                if kept == chunks.count {
+                    tailSamples = trailingSamples
+                } else {
+                    let all = try Self.readSamples(recordingURL)
+                    let start = min(chunks[kept - 1].end, all.count)
+                    tailSamples = Array(all[start...])
+                }
+                let tailPayload = AudioUploadCompressor.preparePayload(
+                    samples: tailSamples,
+                    trimSilence: true,
+                    compressToM4A: compressToM4A
+                )
+                if tailPayload.hasSpeech {
+                    texts.append(try await service.transcribe(
+                        audioData: tailPayload.data,
+                        fileName: tailPayload.fileName,
+                        audioSeconds: tailPayload.audioSeconds,
+                        previousText: texts.last
+                    ))
+                }
                 os_log(.info, log: incrementalLog, "joined %d chunks transcribed while recording", kept)
                 return Self.join(texts)
             } catch {
                 try Task.checkCancellation()
-                os_log(.error, log: incrementalLog, "chunked transcription failed, using the full recording: %{public}@", error.localizedDescription)
+                os_log(.error, log: incrementalLog, "chunked transcription failed, using the full recording")
                 chunks.forEach { $0.task.cancel() }
                 return try await service.transcribe(fileURL: recordingURL)
             }
@@ -161,11 +243,12 @@ final class IncrementalTranscriber: @unchecked Sendable {
 
     /// WAV de 16 kHz mono PCM16, el mismo formato que la grabación.
     static func wavData(_ samples: [Int16]) -> Data {
+        let byteCount = UInt32(samples.count * 2)
         var data = Data()
+        data.reserveCapacity(44 + Int(byteCount))
         func append<T: FixedWidthInteger>(_ value: T) {
             withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
         }
-        let byteCount = UInt32(samples.count * 2)
         data.append(contentsOf: Array("RIFF".utf8))
         append(36 + byteCount)
         data.append(contentsOf: Array("WAVEfmt ".utf8))
@@ -178,14 +261,15 @@ final class IncrementalTranscriber: @unchecked Sendable {
         append(UInt16(16))
         data.append(contentsOf: Array("data".utf8))
         append(byteCount)
-        samples.forEach { append($0) }
+        // Little-endian bulk copy on Apple Silicon / x86_64.
+        samples.withUnsafeBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            data.append(UnsafeBufferPointer(
+                start: UnsafeRawPointer(base).assumingMemoryBound(to: UInt8.self),
+                count: Int(byteCount)
+            ))
+        }
         return data
-    }
-
-    private static func writeTemporaryWAV(_ samples: [Int16]) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
-        try wavData(samples).write(to: url)
-        return url
     }
 
     private static func readSamples(_ url: URL) throws -> [Int16] {

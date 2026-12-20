@@ -25,6 +25,11 @@ struct RecordingCaptureTiming {
     /// False once the recording was stopped or cancelled.
     var isActive: Bool { startedAt != nil }
 
+    /// True only while this generation has not been superseded by a newer start or cancellation.
+    func isCurrentGeneration(_ generation: UInt64) -> Bool {
+        self.generation == generation
+    }
+
     /// Moves the start to a later instant when capture switches microphone
     /// before any usable audio arrived. Cancelled or ready recordings keep theirs.
     mutating func restartBeforeReady(at instant: ContinuousClock.Instant) {

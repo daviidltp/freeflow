@@ -281,8 +281,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         ("hu", "Hungarian"),
         ("ca", "Catalan")
     ]
-    static let defaultPostProcessingModel = "openai/gpt-oss-20b"
-    static let defaultPostProcessingFallbackModel = "qwen/qwen3.8-27b"
+    static let defaultPostProcessingModel = "qwen/qwen3.8-27b"
+    static let defaultPostProcessingFallbackModel = "openai/gpt-oss-20b"
     static let defaultContextModel = "qwen/qwen3.8-27b"
     private static let deprecatedDefaultPostProcessingFallbackModel = "meta-llama/llama-4-scout-17b-16e-instruct"
     private static let deprecatedDefaultContextModel = "meta-llama/llama-4-scout-17b-16e-instruct"
@@ -1140,8 +1140,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     private var resolvedTranscriptionAPIKey: String {
-        let trimmed = transcriptionAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? apiKey : trimmed
+        let trimmedKey = transcriptionAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty { return trimmedKey }
+        // Never leak the primary provider's API key to a different transcription host.
+        let mainHost = URL(string: apiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased()
+        let txHost = URL(string: resolvedTranscriptionBaseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased()
+        if let mainHost, let txHost, mainHost != txHost {
+            return ""
+        }
+        return apiKey
     }
 
     func makeTranscriptionService() throws -> TranscriptionService {
@@ -1234,19 +1241,25 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let fileName = UUID().uuidString + ".wav"
         let destURL = audioStorageDirectory().appendingPathComponent(fileName)
         do {
-            try FileManager.default.copyItem(at: tempURL, to: destURL)
+            // Instant O(1) directory rename when temp and app support are on the same APFS volume.
+            try FileManager.default.moveItem(at: tempURL, to: destURL)
             return SavedAudioFile(fileName: fileName, fileURL: destURL)
         } catch {
-            os_log(
-                .error,
-                log: recordingLog,
-                "failed to persist audio file %{public}@ from %{public}@ to %{public}@ : %{public}@",
-                fileName,
-                tempURL.path,
-                destURL.path,
-                error.localizedDescription
-            )
-            return nil
+            do {
+                try FileManager.default.copyItem(at: tempURL, to: destURL)
+                return SavedAudioFile(fileName: fileName, fileURL: destURL)
+            } catch {
+                os_log(
+                    .error,
+                    log: recordingLog,
+                    "failed to persist audio file %{public}@ from %{public}@ to %{public}@ : %{public}@",
+                    fileName,
+                    tempURL.path,
+                    destURL.path,
+                    error.localizedDescription
+                )
+                return nil
+            }
         }
     }
 
@@ -3015,7 +3028,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         words: parsedTranscript.transcript.split(whereSeparator: { $0.isWhitespace }).count,
                         transcriptionModel: transcribedLocally
                             ? TranscriptionEngine.parakeetModelName
-                            : transcriptionService.transcriptionModel + (assisted ? "+parakeet" : ""),
+                            : (activeIncremental?.effectiveTranscriptionModel ?? transcriptionService.effectiveTranscriptionModel) + (assisted ? "+parakeet" : ""),
                         cleanupModel: DictationTimingLog.model(fromDebugPrompt: result.prompt),
                         transcription: timingStart.duration(to: timingTranscribed),
                         contextWait: timingContextStart.duration(to: timingContextEnd),
@@ -3929,6 +3942,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
                 self?.performAfterShortcutReleased(attempt: attempt + 1, action: action)
             }
+            return
+        }
+
+        // If no shortcut keys were held when transcription completed (always true for
+        // toggle mode), paste immediately instead of sleeping 30 ms.
+        if attempt == 0 {
+            action()
             return
         }
 

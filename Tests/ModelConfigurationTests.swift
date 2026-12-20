@@ -29,6 +29,39 @@ enum ModelConfigurationTests {
         TestSupport.expectEqual(qwen.includeReasoning, false)
         TestSupport.expectEqual(qwen.shouldStripThinkTags, true)
 
+        let cerebrasQwen = ModelConfiguration.config(for: "qwen-3.8-27b")
+        TestSupport.expectEqual(cerebrasQwen.reasoningEffort, "none")
+        TestSupport.expectEqual(cerebrasQwen.includeReasoning, nil)
+        TestSupport.expectEqual(cerebrasQwen.shouldStripThinkTags, true)
+        let cerebrasOpts = ModelConfiguration.nonContentRequestOptions(
+            model: "qwen-3.8-27b",
+            temperature: 0,
+            defaultModel: "qwen-3.8-27b",
+            defaultReasoningEffort: "none",
+            baseURL: "https://api.cerebras.ai/v1"
+        )
+        TestSupport.expectEqual(cerebrasOpts["reasoning_effort"] as? String, "none")
+        TestSupport.expect(cerebrasOpts["include_reasoning"] == nil, "Cerebras must never receive include_reasoning")
+
+        let cfOpts = ModelConfiguration.nonContentRequestOptions(
+            model: "@cf/meta/llama-3.1-8b-instruct-fast",
+            temperature: 0,
+            defaultModel: "@cf/meta/llama-3.1-8b-instruct-fast",
+            baseURL: "https://api.cloudflare.com/client/v4/accounts/abc/ai/v1"
+        )
+        TestSupport.expect(cfOpts["include_reasoning"] == nil, "Cloudflare must never receive Groq-only include_reasoning")
+
+        let cfContextOpts = AppContextService.inferenceRequestOptions(
+            for: "qwen/qwen3.8-27b",
+            baseURL: "https://api.cloudflare.com/client/v4/accounts/abc/ai/v1"
+        )
+        TestSupport.expect(cfContextOpts["include_reasoning"] == nil, "Context service must strip include_reasoning for non-Groq hosts")
+        let groqContextOpts = AppContextService.inferenceRequestOptions(
+            for: "qwen/qwen3.8-27b",
+            baseURL: "https://api.groq.com/openai/v1"
+        )
+        TestSupport.expectEqual(groqContextOpts["include_reasoning"] as? Bool, false)
+
         let unknown = ModelConfiguration.config(for: "example/unknown-model")
         TestSupport.expectEqual(unknown.maxCompletionTokens, nil)
         TestSupport.expectEqual(unknown.reasoningEffort, nil)

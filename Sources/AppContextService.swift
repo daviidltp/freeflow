@@ -320,7 +320,7 @@ Selected text: \(selectedText ?? "None")
                 ]
             ]
 
-            payload.merge(Self.inferenceRequestOptions(for: model)) { _, option in option }
+            payload.merge(Self.inferenceRequestOptions(for: model, baseURL: baseURL)) { _, option in option }
 
             request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
             let (data, response) = try await LLMAPITransport.data(for: request)
@@ -334,13 +334,21 @@ Selected text: \(selectedText ?? "None")
         }
     }
 
-    static func inferenceRequestOptions(for model: String) -> [String: Any] {
+    static func inferenceRequestOptions(for model: String, baseURL: String? = nil) -> [String: Any] {
         // Two sentences need a small completion budget. Leaving this unset
         // can reserve more output tokens than Groq's free-tier TPM limit.
         var options: [String: Any] = ["max_completion_tokens": 512]
         let config = ModelConfiguration.config(for: model)
         if let effort = config.reasoningEffort { options["reasoning_effort"] = effort }
-        if let include = config.includeReasoning { options["include_reasoning"] = include }
+        let isGroqHost: Bool = {
+            guard let baseURL, let host = URL(string: baseURL)?.host?.lowercased() else {
+                return true
+            }
+            return host == "api.groq.com"
+        }()
+        if isGroqHost, let include = config.includeReasoning {
+            options["include_reasoning"] = include
+        }
         return options
     }
 
