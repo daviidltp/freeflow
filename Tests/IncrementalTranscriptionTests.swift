@@ -146,13 +146,13 @@ enum IncrementalTranscriptionTests {
         TestSupport.expect(whisperedResult.hasSpeech, "quiet whispered speech is preserved")
         TestSupport.expectEqual(whisperedResult.samples.count, whispered.count)
 
-        // Un golpe fuerte (pico 25000) nunca puede elevar el umbral y borrar voz susurrada (RMS ~99).
+        // Un golpe fuerte (pico 25000) nunca puede eliminar un susurro muy bajo (RMS ~60) tras 0,5 s de silencio.
         let pop = (0..<320).map { Int16(25_000 * sin(Double($0) * 0.4)) }
-        let whisperedTail = (0..<rate).map { Int16(140 * sin(Double($0) * 0.2)) }
-        let popAndWhisper = silence(1.0) + pop + silence(0.5) + whisperedTail + silence(1.0)
+        let veryQuietWhisper = (0..<rate).map { Int16(85 * sin(Double($0) * 0.2)) }
+        let popAndWhisper = silence(1.0) + pop + silence(0.5) + veryQuietWhisper + silence(1.0)
         let popTrimmed = AudioUploadCompressor.trimSilence(popAndWhisper)
-        TestSupport.expect(popTrimmed.hasSpeech, "whispered speech after loud pop detected")
-        TestSupport.expect(popTrimmed.samples.count >= Int(1.5 * Double(rate)), "whispered speech after loud pop is not clipped")
+        TestSupport.expect(popTrimmed.hasSpeech, "very quiet whisper after loud pop detected")
+        TestSupport.expect(popTrimmed.samples.count >= Int(1.5 * Double(rate)), "very quiet whisper (RMS ~60) after loud pop is not clipped")
 
         let paddedSpeech = silence(1.0) + speech(1.0) + silence(1.0)
         let trimmed = AudioUploadCompressor.trimSilence(paddedSpeech)

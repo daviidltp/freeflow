@@ -18,11 +18,9 @@ enum AudioUploadCompressor {
 
     static let sampleRate = 16_000
     private static let frameSamples = 320 // 20 ms
-    /// Near-zero digital silence floor; real whispered speech stays well above this.
+    /// Near-zero digital silence floor used for both silence detection and dead-air trimming
+    /// (never scaled by peak RMS so a loud click/pop can never trim even a ~60 RMS whisper).
     private static let digitalSilenceRMS = 40.0
-    /// Fixed dead-air trim floor (never scaled by peak RMS so a loud click/pop
-    /// can never raise the threshold above soft or whispered speech).
-    private static let trimFloorRMS = 80.0
     private static let defaultPaddingSeconds = 0.25
 
     /// Trims leading and trailing dead air while preserving `paddingSeconds` around speech.
@@ -58,8 +56,8 @@ enum AudioUploadCompressor {
             return ([], false)
         }
 
-        guard let firstSpeechFrame = frameRMS.firstIndex(where: { $0 >= trimFloorRMS }),
-              let lastSpeechFrame = frameRMS.lastIndex(where: { $0 >= trimFloorRMS }) else {
+        guard let firstSpeechFrame = frameRMS.firstIndex(where: { $0 >= digitalSilenceRMS }),
+              let lastSpeechFrame = frameRMS.lastIndex(where: { $0 >= digitalSilenceRMS }) else {
             return (samples, true)
         }
 
