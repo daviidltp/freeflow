@@ -251,10 +251,20 @@ enum TranscriptionServiceTests {
         private let lock = NSLock()
         private(set) var sent: [SentItem] = []
         private(set) var closed = false
+        private var _closeCode: URLSessionWebSocketTask.CloseCode = .invalid
         private var incoming: [Result<String, Error>] = []
         private var receiveWaiter: CheckedContinuation<String, Error>?
         var blockSends = false
+        var sendDelayNanoseconds: UInt64 = 0
         var onCloseStream: ((MockDeepgramConnection) -> Void)?
+
+        var closeCode: URLSessionWebSocketTask.CloseCode {
+            lock.withLock { _closeCode }
+        }
+
+        func setCloseCode(_ code: URLSessionWebSocketTask.CloseCode) {
+            lock.withLock { _closeCode = code }
+        }
 
         func push(_ result: Result<String, Error>) {
             let waiter: CheckedContinuation<String, Error>? = lock.withLock {
@@ -273,6 +283,8 @@ enum TranscriptionServiceTests {
         func sendData(_ data: Data) async throws {
             if blockSends {
                 try await Task.sleep(nanoseconds: 5_000_000_000)
+            } else if sendDelayNanoseconds > 0 {
+                try await Task.sleep(nanoseconds: sendDelayNanoseconds)
             }
             lock.withLock { sent.append(.audio(data.count)) }
         }
@@ -373,12 +385,13 @@ enum TranscriptionServiceTests {
             TestSupport.expect(false, "Unexpected error on server error: \(error)")
         }
 
-        // 4. Full 100ms chunks + residual tail flushed in FIFO order before CloseStream; clean EOF resolves accumulated segments.
+        // 4. Full 100ms chunks + residual tail flushed in FIFO order before CloseStream; confirmed normalClosure resolves accumulated segments.
         let chunkConn = MockDeepgramConnection()
         chunkConn.onCloseStream = { conn in
             conn.push(.success(#"{"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"Primera parte."}]}}"#))
             conn.push(.success(#"{"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"Segunda parte."}]}}"#))
-            conn.push(.failure(URLError(.networkConnectionLost))) // clean server EOF after CloseStream
+            conn.setCloseCode(.normalClosure)
+            conn.push(.failure(URLError(.networkConnectionLost))) // clean WebSocket normalClosure EOF after CloseStream
         }
         let chunkService = DeepgramRealtimeService(
             config: .init(baseURL: "https://api.eu.deepgram.com/v1", apiKey: "test-key", model: "nova-3", language: "es", vocabularyPrompt: nil),
@@ -391,7 +404,54 @@ enum TranscriptionServiceTests {
             TestSupport.expectEqual(text, "Primera parte. Segunda parte.")
             TestSupport.expectEqual(chunkConn.sent, [.audio(3200), .audio(800), .text(#"{"type":"CloseStream"}"#)])
         } catch {
-            TestSupport.expect(false, "Chunked FIFO + EOF test failed: \(error)")
+            TestSupport.expect(false, "Chunked FIFO + normalClosure test failed: \(error)")
+        }
+
+        // 4b. Transport drop AFTER CloseStream (closeCode != .normalClosure) must fail with closedBeforeFinalize (never accept partial text).
+        let dropAfterConn = MockDeepgramConnection()
+        dropAfterConn.onCloseStream = { conn in
+            conn.push(.success(#"{"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"Solo la mitad"}]}}"#))
+            // closeCode stays .invalid -> unexpected transport drop
+            conn.push(.failure(URLError(.networkConnectionLost)))
+        }
+        let dropAfterService = DeepgramRealtimeService(
+            config: .init(baseURL: "https://api.eu.deepgram.com/v1", apiKey: "test-key", model: "nova-3", language: "es", vocabularyPrompt: nil),
+            connectionFactory: { _ in dropAfterConn }
+        )
+        do {
+            try dropAfterService.start()
+            dropAfterService.appendPCM16(Array(repeating: 400, count: 400))
+            _ = try await dropAfterService.finalizeAndAwaitTranscript(timeoutSeconds: 2)
+            TestSupport.expect(false, "Transport drop after CloseStream must fail so REST can recover")
+        } catch let error as DeepgramRealtimeError {
+            TestSupport.expectEqual(error, .closedBeforeFinalize)
+        } catch {
+            TestSupport.expect(false, "Unexpected error on transport drop after CloseStream: \(error)")
+        }
+
+        // 4c. Metadata/from_finalize arriving while audio is still queued must NOT complete early before CloseStream is actually sent.
+        let earlyMetaConn = MockDeepgramConnection()
+        earlyMetaConn.sendDelayNanoseconds = 40_000_000
+        earlyMetaConn.onCloseStream = { conn in
+            conn.push(.success(#"{"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"Completo tras cola."}]}}"#))
+            conn.push(.success(#"{"type":"Metadata","duration":0.2}"#))
+        }
+        let earlyMetaService = DeepgramRealtimeService(
+            config: .init(baseURL: "https://api.eu.deepgram.com/v1", apiKey: "test-key", model: "nova-3", language: "es", vocabularyPrompt: nil),
+            connectionFactory: { _ in earlyMetaConn }
+        )
+        do {
+            try earlyMetaService.start()
+            earlyMetaService.appendPCM16(Array(repeating: 400, count: 2000)) // 3200 chunk + 800 tail queued
+            let finalizeTask = Task { try await earlyMetaService.finalizeAndAwaitTranscript(timeoutSeconds: 2) }
+            // Send a premature Metadata while the first audio chunk is still in flight (before CloseStream).
+            earlyMetaConn.push(.success(#"{"type":"Results","is_final":true,"from_finalize":true,"channel":{"alternatives":[{"transcript":"Temprano"}]}}"#))
+            earlyMetaConn.push(.success(#"{"type":"Metadata","duration":0.01}"#))
+            let text = try await finalizeTask.value
+            TestSupport.expectEqual(earlyMetaConn.sent, [.audio(3200), .audio(800), .text(#"{"type":"CloseStream"}"#)])
+            TestSupport.expectEqual(text, "Temprano Completo tras cola.")
+        } catch {
+            TestSupport.expect(false, "Early Metadata while audio queued test failed: \(error)")
         }
 
         // 5. Premature drop before CloseStream is sent must fail with closedBeforeFinalize (never partial success).
@@ -455,11 +515,19 @@ enum TranscriptionServiceTests {
             TestSupport.expect(false, "Unexpected error on cancel: \(error)")
         }
 
-        // 8. Synchronous cooldown check covers both in-memory and persisted cooldowns.
+        // 8. Synchronous cooldown check covers both in-memory and persisted daily cooldowns.
         let cooldownManager = LLMCooldownManager()
-        let testModelKey = "api.eu.deepgram.com::nova-3-sync-test-\(UUID().uuidString)"
-        TestSupport.expect(!cooldownManager.isInCooldownSync(testModelKey), "Fresh model not in cooldown")
-        await cooldownManager.setCooldown(testModelKey, retryAfterSeconds: 30, persist: false)
-        TestSupport.expect(cooldownManager.isInCooldownSync(testModelKey), "In-memory cooldown visible synchronously")
+        let memModelKey = "api.eu.deepgram.com::nova-3-mem-test-\(UUID().uuidString)"
+        TestSupport.expect(!cooldownManager.isInCooldownSync(memModelKey), "Fresh model not in cooldown")
+        await cooldownManager.setCooldown(memModelKey, retryAfterSeconds: 30, persist: false)
+        TestSupport.expect(cooldownManager.isInCooldownSync(memModelKey), "In-memory cooldown visible synchronously")
+
+        let persistedModelKey = "api.eu.deepgram.com::nova-3-daily-test-\(UUID().uuidString)"
+        defer { UserDefaults.standard.removeObject(forKey: LLMCooldownManager.udKey(for: persistedModelKey)) }
+        TestSupport.expect(!cooldownManager.isInCooldownSync(persistedModelKey), "Fresh persisted model not in cooldown")
+        await cooldownManager.setCooldown(persistedModelKey, retryAfterSeconds: 120, persist: true)
+        TestSupport.expect(cooldownManager.isInCooldownSync(persistedModelKey), "Persisted daily cooldown visible synchronously")
+        let freshManager = LLMCooldownManager()
+        TestSupport.expect(freshManager.isInCooldownSync(persistedModelKey), "Persisted cooldown visible across instances")
     }
 }

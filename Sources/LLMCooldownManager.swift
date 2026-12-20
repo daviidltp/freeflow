@@ -21,27 +21,28 @@ actor LLMCooldownManager {
     /// `dailyLimitThreshold` so it stays in memory and lets the next call re-probe soon.
     private static let defaultReprobeCooldownSeconds: TimeInterval = 60
 
-    /// In-memory store for short-lived minute-level cooldowns (thread-safe for synchronous checks).
-    private let inMemoryCooldowns = OSAllocatedUnfairLock<[String: Date]>(initialState: [:])
+    /// Serializes both in-memory minute-level cooldowns and persisted UserDefaults daily cooldowns
+    /// so read-check-clear cannot race with concurrent `setCooldown(..., persist: true)` writes.
+    private let storageLock = OSAllocatedUnfairLock<[String: Date]>(initialState: [:])
 
     /// Synchronous cooldown check covering both in-memory (minute-level) and persisted (daily) cooldowns.
     nonisolated func isInCooldownSync(_ model: String) -> Bool {
         let now = Date()
-        let inMemoryHit = inMemoryCooldowns.withLock { map -> Bool in
-            guard let until = map[model] else { return false }
-            if now < until { return true }
-            map.removeValue(forKey: model)
+        return storageLock.withLock { map -> Bool in
+            if let until = map[model] {
+                if now < until { return true }
+                map.removeValue(forKey: model)
+            }
+            let key = Self.udKey(for: model)
+            let timestamp = UserDefaults.standard.double(forKey: key)
+            if timestamp > 0 {
+                if now < Date(timeIntervalSince1970: timestamp) {
+                    return true
+                }
+                UserDefaults.standard.removeObject(forKey: key)
+            }
             return false
         }
-        if inMemoryHit { return true }
-        let timestamp = UserDefaults.standard.double(forKey: Self.udKey(for: model))
-        if timestamp > 0 {
-            if now < Date(timeIntervalSince1970: timestamp) {
-                return true
-            }
-            UserDefaults.standard.removeObject(forKey: Self.udKey(for: model))
-        }
-        return false
     }
 
     /// Returns true if the given model is currently blocked by a rate-limit cooldown.
@@ -56,12 +57,13 @@ actor LLMCooldownManager {
     /// happens to reset in under an hour is still persisted and shown in Settings, not kept in memory.
     func setCooldown(_ model: String, retryAfterSeconds: TimeInterval, persist: Bool = false) {
         let expiryDate = Date().addingTimeInterval(retryAfterSeconds)
-        if persist || retryAfterSeconds >= dailyLimitThreshold {
-            // Daily limit: persist to UserDefaults so it survives app restarts.
-            persistExpiry(expiryDate, for: model)
-        } else {
-            // Minute-level limit: keep in memory only; it will expire within minutes.
-            inMemoryCooldowns.withLock { $0[model] = expiryDate }
+        let shouldPersist = persist || retryAfterSeconds >= dailyLimitThreshold
+        storageLock.withLock { map in
+            if shouldPersist {
+                UserDefaults.standard.set(expiryDate.timeIntervalSince1970, forKey: Self.udKey(for: model))
+            } else {
+                map[model] = expiryDate
+            }
         }
     }
 

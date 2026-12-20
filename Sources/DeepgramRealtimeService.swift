@@ -27,6 +27,7 @@ enum DeepgramRealtimeError: LocalizedError, Equatable {
 
 /// Abstraction over `URLSessionWebSocketTask` for deterministic unit testing.
 protocol DeepgramWebSocketConnection: AnyObject, Sendable {
+    var closeCode: URLSessionWebSocketTask.CloseCode { get }
     func resume()
     func sendData(_ data: Data) async throws
     func sendText(_ text: String) async throws
@@ -39,6 +40,10 @@ private final class URLSessionDeepgramConnection: DeepgramWebSocketConnection, @
 
     init(task: URLSessionWebSocketTask) {
         self.task = task
+    }
+
+    var closeCode: URLSessionWebSocketTask.CloseCode {
+        task.closeCode
     }
 
     func resume() {
@@ -117,7 +122,9 @@ final class DeepgramRealtimeService: @unchecked Sendable {
     private var writerWaiter: CheckedContinuation<Void, Never>?
     private var finalSegments: [String] = []
     private var closeStreamRequested = false
+    private var closeStreamSending = false
     private var closeStreamSent = false
+    private var receivedCloseAck = false
     private var completed = false
     private var terminated = false
     private var terminalError: Error?
@@ -387,10 +394,24 @@ final class DeepgramRealtimeService: @unchecked Sendable {
                 case .audio(let data):
                     try await connection.sendData(data)
                 case .text(let text):
+                    let isCloseStream = text.contains("CloseStream")
+                    if isCloseStream {
+                        stateQueue.sync {
+                            closeStreamSending = true
+                        }
+                    }
                     try await connection.sendText(text)
-                    if text.contains("CloseStream") {
+                    if isCloseStream {
+                        var completedTranscript: String?
                         stateQueue.sync {
                             closeStreamSent = true
+                            if receivedCloseAck && !terminated {
+                                completedTranscript = Self.join(finalSegments)
+                            }
+                        }
+                        if let completedTranscript {
+                            terminate(with: .success(completedTranscript))
+                            return
                         }
                     }
                 }
@@ -469,8 +490,13 @@ final class DeepgramRealtimeService: @unchecked Sendable {
                     handleServerMessage(text)
                 }
             } catch {
-                // After CloseStream has been sent, Deepgram closes the socket cleanly once all Results + Metadata are sent.
-                let cleanCloseAfterSend: Bool = stateQueue.sync { closeStreamSent && !terminated }
+                // Only treat socket close as a valid completion when CloseStream was sent AND the
+                // peer closed with a confirmed normal WebSocket close frame (1000). Any transport
+                // error (e.g. networkConnectionLost / closeCode == .invalid) fails so REST recovers.
+                let isNormalClosure = connection.closeCode == .normalClosure
+                let cleanCloseAfterSend: Bool = stateQueue.sync {
+                    closeStreamSent && !terminated && isNormalClosure
+                }
                 if cleanCloseAfterSend {
                     let transcript = stateQueue.sync { Self.join(finalSegments) }
                     terminate(with: .success(transcript))
@@ -529,8 +555,14 @@ final class DeepgramRealtimeService: @unchecked Sendable {
             if event.isFinal && !event.transcript.isEmpty {
                 finalSegments.append(event.transcript)
             }
-            if closeStreamRequested && (event.fromFinalize || event.isMetadata) {
-                completedTranscript = Self.join(finalSegments)
+            if event.fromFinalize || event.isMetadata {
+                if closeStreamSent {
+                    completedTranscript = Self.join(finalSegments)
+                } else if closeStreamSending {
+                    // CloseStream is on the wire (all prior audio frames were already sent);
+                    // finish as soon as sendText("CloseStream") returns cleanly.
+                    receivedCloseAck = true
+                }
             }
         }
         if let completedTranscript {
