@@ -10,6 +10,7 @@ enum TranscriptTextCoreTests {
         testSkippedSpeechDetection()
         testPostProcessedTranscriptSanitization()
         testModeSpecificSanitization()
+        testEmptyCleanupIsDistrustedForRealSpeech()
         testInstructionExecutionGuard()
     }
 
@@ -104,6 +105,25 @@ enum TranscriptTextCoreTests {
             TranscriptOutputSanitizer.commandModeTranscript("  \"Keep command quotes\" \n"),
             "\"Keep command quotes\""
         )
+    }
+
+    private static func testEmptyCleanupIsDistrustedForRealSpeech() {
+        for filler in ["", "   ", "Um, uh.", "eh... mm", "hmm"] {
+            TestSupport.expect(
+                !TranscriptOutputSanitizer.shouldDistrustEmptyCleanup(rawTranscript: filler),
+                "EMPTY should stay trusted for silence or pure filler: \(filler)"
+            )
+        }
+        for realSpeech in [
+            "Ok, perfect",
+            "Hola, ¿qué tal se me escucha hoy?",
+            "これは合成した長い口述のテキストです",
+        ] {
+            TestSupport.expect(
+                TranscriptOutputSanitizer.shouldDistrustEmptyCleanup(rawTranscript: realSpeech),
+                "EMPTY must not silently discard real speech: \(realSpeech)"
+            )
+        }
     }
 
     private static func testInstructionExecutionGuard() {

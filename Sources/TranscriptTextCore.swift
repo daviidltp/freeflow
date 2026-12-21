@@ -151,6 +151,29 @@ enum TranscriptOutputSanitizer {
         return result
     }
 
+    private static let pureFillerTokens: Set<String> = [
+        "um", "umm", "uh", "uhh", "eh", "ehh", "em", "emm",
+        "er", "erm", "mm", "mmm", "hm", "hmm", "ah", "ahh",
+        "oh", "ohh", "mhm",
+    ]
+
+    /// `EMPTY` solo debe aceptarse para silencio o muletillas puras ("um uh", "eh...").
+    /// Si el dictado original tiene al menos 2 palabras reales (o ≥15 letras/dígitos sin
+    /// espacios, p. ej. japonés/chino), desconfiamos de `EMPTY` para reintentar con el
+    /// modelo de respaldo y, si falla, conservar el texto crudo en lugar de perderlo.
+    static func shouldDistrustEmptyCleanup(rawTranscript: String) -> Bool {
+        let tokens = rawTranscript
+            .lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+        let substantiveTokens = tokens.filter { !pureFillerTokens.contains($0) }
+        if substantiveTokens.count >= 2 {
+            return true
+        }
+        let substantiveChars = substantiveTokens.reduce(0) { $0 + $1.count }
+        return substantiveChars >= 15
+    }
+
     static func commandModeTranscript(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
     }

@@ -105,16 +105,18 @@ enum WisprFonts {
 
 // MARK: - Sounds
 
-/// Sonidos de dictado empaquetados en Resources/Sounds (inicio, fin y pegado).
+/// Sonidos de dictado empaquetados en Resources/Sounds (inicio, fin, bloqueo manos libres y pegado).
 enum WisprSound {
     case start
     case stop
+    case lock
     case paste
 
     private var fileName: String {
         switch self {
         case .start: return "dictation-start"
         case .stop: return "dictation-stop"
+        case .lock: return "popo-lock"
         case .paste: return "paste"
         }
     }

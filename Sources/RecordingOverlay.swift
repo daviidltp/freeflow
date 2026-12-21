@@ -19,7 +19,7 @@ final class RecordingOverlayState: ObservableObject {
     @Published var isDragging = false
     @Published var anchor: IslandAnchor = .bottom
     /// Tamaño de la forma negra/gris dentro del panel; el panel se anima hacia el mismo tamaño.
-    @Published var shapeSize = CGSize(width: 38, height: 6)
+    @Published var shapeSize = CGSize(width: 40, height: 8)
     @Published var shortcutLabel = "fn"
     /// Simulación del indicador de puntos; vive aquí para que siga entre grabar y procesar.
     let dotScope = DotScopeSimulation()
@@ -51,17 +51,18 @@ extension NSScreen {
 
 // MARK: - Island metrics
 
-/// Medidas de la isla flotante: pill negro, borde fino gris oscuro, barras blancas de 2 pt.
+/// Medidas de la isla flotante (alineadas con Wispr Flow): pill compacto de 30 pt de alto,
+/// borde fino gris oscuro, 10 barras blancas de 2 pt y botones circulares de 18 pt en manos libres.
 enum WisprIsland {
-    static let barCount = 22
+    static let barCount = 10
     static let barWidth: CGFloat = 2
     static let barSpacing: CGFloat = 2
-    static let maxBarHeight: CGFloat = 16
+    static let maxBarHeight: CGFloat = 12
     static let minBarHeight: CGFloat = 2
     static let bottomMargin: CGFloat = 10
-    static let buttonSize: CGFloat = 30
+    static let buttonSize: CGFloat = 18
     static let border = WisprPalette.vast900
-    /// Azul de la onda mientras se procesa (el de Hex al procesar).
+    /// Azul de la onda mientras se procesa (reservado para estilos que lo usen).
     static let processingBlue = Color(.sRGB, red: 0.56, green: 0.72, blue: 1.0, opacity: 1)
 }
 
@@ -475,7 +476,7 @@ final class RecordingOverlayManager {
         case .idle:
             if overlayState.isDragging { return CGSize(width: 44, height: 28) }
             if overlayState.idleHover { return anchor.isVertical ? CGSize(width: 30, height: 50) : CGSize(width: 50, height: 30) }
-            return anchor.isVertical ? CGSize(width: 6, height: 38) : CGSize(width: 38, height: 6)
+            return anchor.isVertical ? CGSize(width: 8, height: 40) : CGSize(width: 40, height: 8)
         default:
             // En los laterales la isla se pone en vertical (salvo avisos con texto, que no caben).
             let isTextPhase = overlayState.phase == .feedback || overlayState.phase == .updateAvailable
@@ -536,8 +537,9 @@ final class RecordingOverlayManager {
     private var overlayHeight: CGFloat {
         switch overlayState.phase {
         case .recording, .transcribing:
-            // El clásico va algo más bajo que el resto de avisos de la isla.
             return IslandChipStyle.current == .dots ? CGFloat(DotScopeTuning.height) : 30
+        case .initializing, .feedback:
+            return 30
         default: return 34
         }
     }
@@ -556,24 +558,27 @@ final class RecordingOverlayManager {
             return 168
         case .transcribing:
             if IslandChipStyle.current == .classic {
-                // 16 barras de la onda, con 15 de margen a cada lado (sin indicador de carga).
-                return 15 * 2 + 16 * (WisprIsland.barWidth + WisprIsland.barSpacing) - WisprIsland.barSpacing
+                // Onda atenuada + spinner blanco a la derecha (84 × 30 pt, como Wispr Flow).
+                return 84
             }
             // El marco no cambia: es la propia placa de puntos la que se estrecha al procesar.
             return CGFloat(DotScopeTuning.width)
         case .idle, .initializing, .recording:
-            var width: CGFloat = 15 * 2 + CGFloat(WisprIsland.barCount) * (WisprIsland.barWidth + WisprIsland.barSpacing) - WisprIsland.barSpacing
-            if overlayState.phase == .recording, IslandChipStyle.current == .classic {
-                // Sin botones de cancelar y parar: solo la onda, el cronómetro y el lápiz.
-                if overlayState.showsRecordingTimer { width += 40 }
-                if overlayState.isCommandMode { width += 22 }
-            } else if overlayState.phase == .recording {
+            if overlayState.phase == .recording, IslandChipStyle.current == .dots {
                 // La isla es la placa de puntos; el cronómetro y el lápiz se añaden a su lado.
-                width = CGFloat(DotScopeTuning.width)
+                var width = CGFloat(DotScopeTuning.width)
                 if overlayState.showsRecordingTimer || overlayState.isCommandMode { width += 20 + 6 }
                 if overlayState.showsRecordingTimer { width += 34 }
                 if overlayState.isCommandMode { width += 12 }
                 if overlayState.showsRecordingTimer && overlayState.isCommandMode { width += 8 }
+                return width
+            }
+            // Estilo clásico (Wispr Flow): 73 pt en hold-to-talk, 102 pt en manos libres (con botones X y Stop).
+            let showsButtons = overlayState.phase == .recording && overlayState.recordingTriggerMode == .toggle
+            var width: CGFloat = showsButtons ? 102 : 73
+            if overlayState.phase == .recording {
+                if overlayState.showsRecordingTimer { width += 38 }
+                if overlayState.isCommandMode { width += 20 }
             }
             return width
         }
@@ -751,8 +756,10 @@ struct WisprIslandView: View {
 
     private var isIdle: Bool { state.phase == .idle }
 
-    /// Sin botones de cancelar y parar: el indicador de puntos va solo.
-    private var showsButtons: Bool { false }
+    /// En modo manos libres (toggle) mostramos los dos botones circulares (cancelar y parar), como en Wispr Flow.
+    private var showsButtons: Bool {
+        state.phase == .recording && state.recordingTriggerMode == .toggle && !showsDotScope
+    }
 
     /// Grabando o procesando, la isla es justo la placa de puntos, sin margen.
     @AppStorage(IslandChipStyle.storageKey) private var chipStyleRaw = IslandChipStyle.classic.rawValue
@@ -808,6 +815,26 @@ struct WisprIslandView: View {
         .animation(.easeInOut(duration: 0.2), value: state.idleHover)
     }
 
+    private var pillInnerPadding: CGFloat {
+        if isIdle { return 0 }
+        if showsButtons { return 6 }
+        if state.phase == .transcribing { return 11 }
+        return 14
+    }
+
+    private var pillBackground: Color {
+        if isCollapsedBar { return Color.black.opacity(0.5) }
+        if isIdle && state.idleHover { return WisprPalette.vast900 }
+        return Color.black
+    }
+
+    private var pillBorderColor: Color {
+        if isCollapsedBar { return Color.white.opacity(0.5) }
+        if isIdle && state.idleHover { return WisprPalette.vast700 }
+        if state.phase == .feedback { return WisprPalette.red.opacity(0.85) }
+        return WisprIsland.border
+    }
+
     @ViewBuilder
     private var shape: some View {
         if showsDotScope {
@@ -815,11 +842,11 @@ struct WisprIslandView: View {
         } else {
             ZStack {
                 Capsule(style: .continuous)
-                    .fill(isCollapsedBar ? WisprPalette.vast910 : (isIdle && state.idleHover ? WisprPalette.vast925 : Color.black))
+                    .fill(pillBackground)
                 Capsule(style: .continuous)
-                    .strokeBorder(isCollapsedBar || (isIdle && state.idleHover) ? WisprPalette.vast700.opacity(0.7) : WisprIsland.border, lineWidth: 1)
+                    .strokeBorder(pillBorderColor, lineWidth: 1)
                 content
-                    .padding(isVerticalLayout ? .vertical : .horizontal, isIdle ? 0 : 15)
+                    .padding(isVerticalLayout ? .vertical : .horizontal, pillInnerPadding)
                     .transition(.opacity)
             }
         }
@@ -906,14 +933,10 @@ struct WisprIslandView: View {
         switch state.phase {
         case .idle:
             if state.isDragging {
-                Image(systemName: "waveform")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
+                IslandMiniWaveformIcon(isVertical: state.anchor.isVertical)
             } else if state.idleHover {
                 Button(action: onIdlePress) {
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
+                    IslandMiniWaveformIcon(isVertical: state.anchor.isVertical)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
                 }
@@ -933,11 +956,16 @@ struct WisprIslandView: View {
         case .initializing:
             IslandDotsView(isVertical: isVerticalLayout)
         case .transcribing:
-            // Estilo clásico (el de puntos se dibuja en dotScopeChip).
-            // Procesando: la onda congelada en azul con su ola de brillo, sin indicador de carga.
-            IslandWaveformView(levels: Array(state.levelHistory.suffix(16)), isProcessing: true, isVertical: isVerticalLayout)
-        case .recording:
+            // Procesando (estilo Wispr Flow): onda blanca atenuada al 40 % + spinner circular blanco.
             IslandStack(isVertical: isVerticalLayout, spacing: 8) {
+                IslandWaveformView(levels: state.levelHistory, isProcessing: true, isVertical: isVerticalLayout)
+                IslandSpinner()
+            }
+        case .recording:
+            IslandStack(isVertical: isVerticalLayout, spacing: showsButtons ? 7 : 6) {
+                if showsButtons {
+                    IslandCancelButton(action: onCancelButtonPressed)
+                }
                 if state.isCommandMode {
                     Image(systemName: "pencil")
                         .font(.system(size: 11, weight: .semibold))
@@ -949,6 +977,9 @@ struct WisprIslandView: View {
                 }
                 IslandWaveformView(levels: state.levelHistory, isVertical: isVerticalLayout)
                     .frame(maxWidth: isVerticalLayout ? nil : .infinity, maxHeight: isVerticalLayout ? .infinity : nil)
+                if showsButtons {
+                    IslandStopButton(action: onStopButtonPressed)
+                }
             }
         }
     }
@@ -969,21 +1000,53 @@ struct IslandStack<Content: View>: View {
     }
 }
 
-/// Botón circular de 30 pt con borde gris oscuro de la isla en modo manos libres.
-private struct IslandCircleButton: View {
-    let systemName: String
+/// Mini onda de 5 barras blancas del pill en reposo al pasar el ratón (como en Wispr Flow).
+private struct IslandMiniWaveformIcon: View {
+    var isVertical = false
+    private let heights: [CGFloat] = [4, 8, 12, 8, 4]
+
+    var body: some View {
+        IslandStack(isVertical: isVertical, spacing: 2) {
+            ForEach(Array(heights.enumerated()), id: \.offset) { _, h in
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(Color.white)
+                    .frame(width: isVertical ? h : 2, height: isVertical ? 2 : h)
+            }
+        }
+    }
+}
+
+/// Botón circular de cancelar (18 pt, gris oscuro con × blanca) del modo manos libres.
+private struct IslandCancelButton: View {
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: systemName == "stop.fill" ? 9 : 10, weight: .bold))
-                .foregroundStyle(.white)
+            Image(systemName: "xmark")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(.white.opacity(0.9))
                 .frame(width: WisprIsland.buttonSize, height: WisprIsland.buttonSize)
-                .background(Circle().fill(Color.black))
-                .overlay(Circle().strokeBorder(WisprIsland.border, lineWidth: 1.5))
+                .background(Circle().fill(Color.white.opacity(0.18)))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Cancel dictation")
+    }
+}
+
+/// Botón circular de parar (18 pt, círculo blanco con cuadrado rojo redondeado) del modo manos libres.
+private struct IslandStopButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(WisprPalette.red)
+                .frame(width: 6.5, height: 6.5)
+                .frame(width: WisprIsland.buttonSize, height: WisprIsland.buttonSize)
+                .background(Circle().fill(Color.white))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Stop dictation")
     }
 }
 
@@ -996,17 +1059,14 @@ struct IslandWaveformView: View {
     var isVertical = false
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isProcessing)) { context in
-            let time = context.date.timeIntervalSinceReferenceDate
-            IslandStack(isVertical: isVertical, spacing: WisprIsland.barSpacing) {
-                ForEach(Array(levels.enumerated()), id: \.offset) { index, level in
-                    RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill((isProcessing ? WisprIsland.processingBlue : Color.white).opacity(opacity(index, time: time)))
-                        .frame(
-                            width: isVertical ? height(for: level) : WisprIsland.barWidth,
-                            height: isVertical ? WisprIsland.barWidth : height(for: level)
-                        )
-                }
+        IslandStack(isVertical: isVertical, spacing: WisprIsland.barSpacing) {
+            ForEach(Array(levels.enumerated()), id: \.offset) { index, level in
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(Color.white.opacity(opacity(index)))
+                    .frame(
+                        width: isVertical ? height(for: level) : WisprIsland.barWidth,
+                        height: isVertical ? WisprIsland.barWidth : height(for: level)
+                    )
             }
         }
         .frame(width: isVertical ? WisprIsland.maxBarHeight : nil, height: isVertical ? nil : WisprIsland.maxBarHeight)
@@ -1018,12 +1078,10 @@ struct IslandWaveformView: View {
         return WisprIsland.minBarHeight + (WisprIsland.maxBarHeight - WisprIsland.minBarHeight) * amplitude
     }
 
-    private func opacity(_ index: Int, time: TimeInterval) -> Double {
-        let fade = 0.4 + 0.6 * edgeFade(index)
-        guard isProcessing else { return fade }
-        // Al procesar, una ola de brillo recorre la onda congelada.
-        let wave = 0.5 + 0.5 * sin(time * 5.0 - Double(index) * 0.45)
-        return fade * (0.35 + 0.65 * wave)
+    private func opacity(_ index: Int) -> Double {
+        let fade = 0.45 + 0.55 * edgeFade(index)
+        // Al procesar, la onda queda congelada en blanco al 40 % (como en Wispr Flow).
+        return isProcessing ? fade * 0.4 : fade
     }
 
     /// Las barras de los extremos se atenúan un poco.
@@ -1034,18 +1092,18 @@ struct IslandWaveformView: View {
     }
 }
 
-/// Indicador de progreso circular de la isla.
+/// Indicador de progreso circular de la isla (13 pt, blanco).
 struct IslandSpinner: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             Circle()
-                .trim(from: 0.12, to: 0.88)
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                .rotationEffect(.degrees((time * 400).truncatingRemainder(dividingBy: 360)))
-                .frame(width: 14, height: 14)
+                .trim(from: 0.12, to: 0.85)
+                .stroke(Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                .rotationEffect(.degrees((time * 420).truncatingRemainder(dividingBy: 360)))
+                .frame(width: 13, height: 13)
         }
-        .frame(width: 14, height: 14)
+        .frame(width: 13, height: 13)
     }
 }
 

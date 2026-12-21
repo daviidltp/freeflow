@@ -1905,6 +1905,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         case .switchedToToggle:
             if isRecording {
                 activeRecordingTriggerMode = .toggle
+                if alertSoundsEnabled { WisprSound.lock.play(volume: soundVolume) }
                 overlayManager.setRecordingTriggerMode(.toggle, animated: true)
             } else if pendingShortcutStartMode != nil {
                 pendingShortcutStartMode = .toggle
@@ -3863,7 +3864,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     /// Posts Cmd-V to a PID, or globally when nil; this sender does not validate field identity.
     private func pasteAtCursor(processIdentifier: pid_t? = nil) {
-        if alertSoundsEnabled { WisprSound.paste.play(volume: soundVolume) }
         let source = CGEventSource(stateID: .hidSystemState)
         let vKeyCode = keyCodeForCharacter("v") ?? 9
 

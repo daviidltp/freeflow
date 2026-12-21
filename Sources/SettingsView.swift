@@ -756,6 +756,7 @@ struct GeneralSettingsView: View {
     @AppStorage(IslandAnchor.storageKey) private var islandAnchor = IslandAnchor.bottom.rawValue
     @AppStorage(IslandChipStyle.storageKey) private var chipStyle = IslandChipStyle.classic.rawValue
     @State private var showsShortcutEditor = false
+    @State private var showsFastModeSheet = false
     @State private var showsAdvanced = false
     @ObservedObject private var parakeet = LocalParakeetEngine.shared
     @State private var screensVersion = 0
@@ -846,6 +847,10 @@ struct GeneralSettingsView: View {
                 successfulAPIConfiguration = nil
             }
         }
+        .sheet(isPresented: $showsFastModeSheet) {
+            FastModeGuideSheet()
+                .environmentObject(appState)
+        }
     }
 
     // MARK: General
@@ -897,6 +902,31 @@ struct GeneralSettingsView: View {
         if MicrophoneSelectionCore.isAutomatic(id) { return "Automático" }
         if id.isEmpty || id == MicrophoneSelectionCore.systemDefaultID { return "El del sistema" }
         return appState.availableMicrophones.first { $0.uid == id }?.name ?? "El del sistema"
+    }
+
+    private var isDeepgramFastModeActive: Bool {
+        let url = appState.transcriptionAPIURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return url.contains("deepgram.com") && appState.realtimeStreamingEnabled && appState.transcriptionEngine == .cloud
+    }
+
+    private var isCloudflareFastModeActive: Bool {
+        appState.apiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().contains("api.cloudflare.com")
+    }
+
+    private var fastModeStatusLabel: String {
+        if isDeepgramFastModeActive && isCloudflareFastModeActive { return "Activo" }
+        if isDeepgramFastModeActive { return "Deepgram activo" }
+        return "Configurar"
+    }
+
+    private var fastModeDetail: String {
+        if isDeepgramFastModeActive && isCloudflareFastModeActive {
+            return "Deepgram EU en directo + Cloudflare Workers AI."
+        }
+        if isDeepgramFastModeActive {
+            return "Deepgram EU en directo. Puedes añadir Cloudflare AI para la limpieza."
+        }
+        return "Streaming en directo con Deepgram EU y limpieza en Europa (~250–400 ms)."
     }
 
     private var generalGroup: some View {
@@ -957,6 +987,23 @@ struct GeneralSettingsView: View {
                 }
                 .disabled(appState.preserveExactWording)
             }
+            SettingsRowDivider()
+            Button {
+                showsFastModeSheet = true
+            } label: {
+                SettingsRow("Modo rápido", icon: "bolt.fill", detail: fastModeDetail) {
+                    HStack(spacing: 6) {
+                        Text(fastModeStatusLabel)
+                            .font(WisprFonts.figtree(14, weight: .semibold))
+                            .foregroundStyle(isDeepgramFastModeActive ? Color.green : WisprPalette.foreground)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(WisprPalette.mutedForeground)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
             SettingsRowDivider()
             SettingsRow("Idioma de salida", icon: "character.bubble") {
                 SettingsMenu(appState.outputLanguage.isEmpty ? "El que hablas" : appState.outputLanguage) {
@@ -3057,6 +3104,255 @@ private struct ScreenAnalysisToggle: View {
             Text("Off by default: FreeFlow uses the app name and window title, which is instant and uses no tokens. On, it also sends a screenshot to the vision model to read names and context on screen. It costs time and Groq quota on every dictation.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: - Fast Mode Guide Sheet
+
+private struct FastModeGuideSheet: View {
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
+    @State private var deepgramKey = ""
+    @State private var isSavingDeepgram = false
+    @State private var deepgramStatus: String?
+    @State private var deepgramError: String?
+
+    @State private var cloudflareAccountID = ""
+    @State private var cloudflareToken = ""
+    @State private var isSavingCloudflare = false
+    @State private var cloudflareStatus: String?
+    @State private var cloudflareError: String?
+
+    private static let deepgramEUURL = "https://api.eu.deepgram.com/v1"
+
+    private var isDeepgramActive: Bool {
+        appState.transcriptionAPIURL.lowercased().contains("deepgram.com")
+            && appState.realtimeStreamingEnabled
+            && appState.transcriptionEngine == .cloud
+    }
+
+    private var isCloudflareActive: Bool {
+        appState.apiBaseURL.lowercased().contains("api.cloudflare.com")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(WisprPalette.foreground)
+                    Text("Modo rápido")
+                        .font(WisprFonts.figtree(18, weight: .semibold))
+                        .foregroundStyle(WisprPalette.foreground)
+                }
+                Spacer()
+                Button("Cerrar") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 20)
+            .padding(.bottom, 14)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("Baja el dictado a ~250–400 ms combinando transcripción en directo desde Europa (Deepgram EU) y limpieza en el borde de Europa (Cloudflare Workers AI). Ambos tienen capa gratuita muy amplia sin tarjeta.")
+                        .font(WisprFonts.figtree(13))
+                        .foregroundStyle(WisprPalette.mutedForeground)
+
+                    // Paso 1: Deepgram EU
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Label("1. Transcripción en directo · Deepgram EU", systemImage: "waveform")
+                                .font(WisprFonts.figtree(14, weight: .semibold))
+                            Spacer()
+                            if isDeepgramActive {
+                                Label("Activo", systemImage: "checkmark.circle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.green)
+                            }
+                        }
+
+                        Text("• $200 de crédito gratis al crear cuenta (~430 h hablando, sin tarjeta).\n• Transcribe por WebSocket mientras hablas (~100–180 ms al soltar).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: 8) {
+                            Button("Abrir console.deepgram.com") {
+                                if let url = URL(string: "https://console.deepgram.com") { openURL(url) }
+                            }
+                            Text("→ API Keys → Create a new API key")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        HStack(spacing: 8) {
+                            SecureField("Pega tu API key de Deepgram", text: $deepgramKey)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(.body, design: .monospaced))
+                                .disabled(isSavingDeepgram)
+                            Button(isSavingDeepgram ? "Comprobando…" : "Activar Deepgram EU") {
+                                activateDeepgram()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(deepgramKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSavingDeepgram)
+                        }
+
+                        if let error = deepgramError {
+                            Label(error, systemImage: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        } else if let status = deepgramStatus {
+                            Label(status, systemImage: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+
+                    // Paso 2: Cloudflare Workers AI (opcional)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Label("2. Limpieza en Europa (opcional) · Cloudflare Workers AI", systemImage: "wand.and.stars")
+                                .font(WisprFonts.figtree(14, weight: .semibold))
+                            Spacer()
+                            if isCloudflareActive {
+                                Label("Activo", systemImage: "checkmark.circle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.green)
+                            }
+                        }
+
+                        Text("• 10.000 neurons gratis al día (cientos de dictados diarios sin coste).\n• Corre en Europa (~150–230 ms, sin picos de cola). Si prefieres seguir limpiando con Groq, puedes saltarte este paso.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: 8) {
+                            Button("Abrir tokens de Cloudflare") {
+                                if let url = URL(string: "https://dash.cloudflare.com/profile/api-tokens") { openURL(url) }
+                            }
+                            Text("→ Create Token → plantilla Workers AI")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        TextField("Account ID (en la URL del panel de Cloudflare)", text: $cloudflareAccountID)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.body, design: .monospaced))
+                            .disabled(isSavingCloudflare)
+
+                        HStack(spacing: 8) {
+                            SecureField("Token de Cloudflare Workers AI", text: $cloudflareToken)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(.body, design: .monospaced))
+                                .disabled(isSavingCloudflare)
+                            Button(isSavingCloudflare ? "Comprobando…" : "Activar Cloudflare AI") {
+                                activateCloudflare()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(
+                                cloudflareAccountID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    || cloudflareToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    || isSavingCloudflare
+                            )
+                        }
+
+                        if let error = cloudflareError {
+                            Label(error, systemImage: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        } else if let status = cloudflareStatus {
+                            Label(status, systemImage: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+                }
+                .padding(24)
+            }
+        }
+        .frame(width: 560, height: 500)
+    }
+
+    private func activateDeepgram() {
+        let key = deepgramKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, !isSavingDeepgram else { return }
+        isSavingDeepgram = true
+        deepgramError = nil
+        deepgramStatus = nil
+
+        let currentLLMKey = appState.apiKey
+        let currentBaseURL = appState.apiBaseURL
+
+        Task { @MainActor in
+            let valid = await APIConfigurationSaveFlow.validateAndApply(
+                apiKey: currentLLMKey,
+                baseURL: currentBaseURL,
+                transcriptionAPIURL: Self.deepgramEUURL,
+                transcriptionAPIKey: key
+            ) { configuration in
+                appState.updateAPIConfiguration(
+                    apiKey: configuration.apiKey,
+                    baseURL: configuration.baseURL,
+                    transcriptionAPIURL: configuration.transcriptionAPIURL,
+                    transcriptionAPIKey: configuration.transcriptionAPIKey
+                )
+                appState.transcriptionEngine = .cloud
+                appState.transcriptionModel = "nova-3"
+                appState.realtimeStreamingEnabled = true
+            }
+            isSavingDeepgram = false
+            if valid {
+                deepgramKey = ""
+                deepgramStatus = "Deepgram EU (nova-3 + streaming en directo) activado."
+            } else {
+                deepgramError = "No se ha podido validar la clave de Deepgram EU. Revísala."
+            }
+        }
+    }
+
+    private func activateCloudflare() {
+        let accountID = cloudflareAccountID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = cloudflareToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !accountID.isEmpty, !token.isEmpty, !isSavingCloudflare else { return }
+        isSavingCloudflare = true
+        cloudflareError = nil
+        cloudflareStatus = nil
+
+        let cfBaseURL = "https://api.cloudflare.com/client/v4/accounts/\(accountID)/ai/v1"
+        let currentTranscriptionURL = appState.transcriptionAPIURL
+        let currentTranscriptionKey = appState.transcriptionAPIKey
+
+        Task { @MainActor in
+            let valid = await APIConfigurationSaveFlow.validateAndApply(
+                apiKey: token,
+                baseURL: cfBaseURL,
+                transcriptionAPIURL: currentTranscriptionURL,
+                transcriptionAPIKey: currentTranscriptionKey
+            ) { configuration in
+                appState.updateAPIConfiguration(
+                    apiKey: configuration.apiKey,
+                    baseURL: configuration.baseURL,
+                    transcriptionAPIURL: configuration.transcriptionAPIURL,
+                    transcriptionAPIKey: configuration.transcriptionAPIKey
+                )
+                appState.postProcessingModel = "@cf/meta/llama-3.1-8b-instruct-fast"
+            }
+            isSavingCloudflare = false
+            if valid {
+                cloudflareToken = ""
+                cloudflareStatus = "Cloudflare Workers AI (@cf/meta/llama-3.1-8b-instruct-fast) activado."
+            } else {
+                cloudflareError = "No se ha podido validar. Revisa el Account ID y el token de Workers AI."
+            }
         }
     }
 }
