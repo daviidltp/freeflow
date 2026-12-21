@@ -562,6 +562,10 @@ Model: \(model)
         }
 
         let sanitizedTranscript = TranscriptOutputSanitizer.postProcessedTranscript(content)
+        if sanitizedTranscript.isEmpty,
+           TranscriptOutputSanitizer.shouldDistrustEmptyCleanup(rawTranscript: transcript) {
+            throw PostProcessingError.emptyOutput
+        }
         if instructionExecutionGuardEnabled && TranscriptOutputSanitizer.appearsToHaveExecutedInstruction(
             rawTranscript: transcript,
             cleanedTranscript: sanitizedTranscript,
