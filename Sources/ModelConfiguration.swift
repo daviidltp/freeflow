@@ -57,9 +57,9 @@ public struct ModelConfiguration {
         }
         if host == "api.cloudflare.com" {
             return [
-                "@cf/meta/llama-3.1-8b-instruct-fast",
-                "@cf/meta/llama-3.2-3b-instruct",
                 "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                "@cf/mistralai/mistral-small-3.1-24b-instruct",
+                "@cf/meta/llama-3.1-8b-instruct-fast",
                 "@cf/openai/gpt-oss-20b"
             ]
         }

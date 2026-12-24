@@ -240,6 +240,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private let commandModeManualModifierStorageKey = "command_mode_manual_modifier"
     private let outputLanguageStorageKey = "output_language"
     private let realtimeStreamingEnabledStorageKey = "realtime_streaming_enabled"
+    private let liveSpeculativeCleanupEnabledStorageKey = "live_speculative_cleanup_enabled"
     private let realtimeStreamingModelStorageKey = "realtime_streaming_model"
     private let dictationAudioInterruptionEnabledStorageKey = "dictation_audio_interruption_enabled"
     private let pasteAfterShortcutReleaseDelay: TimeInterval = 0.03
@@ -517,6 +518,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
+    @Published var liveSpeculativeCleanupEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(liveSpeculativeCleanupEnabled, forKey: liveSpeculativeCleanupEnabledStorageKey)
+        }
+    }
+
     /// Model ID the realtime WebSocket should transcribe with. Empty means
     /// "use the server's default".
     @Published var realtimeStreamingModel: String {
@@ -663,6 +670,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var pendingShortcutStartMode: RecordingTriggerMode?
     private var realtimeService: RealtimeTranscriptionService?
     private var deepgramRealtimeService: DeepgramRealtimeService?
+    private var liveSpeculativeCleaner: LiveSpeculativeCleaner?
+    private var liveSessionContextBridge: LiveSessionContextBridge?
     private var incrementalTranscriber: IncrementalTranscriber?
     private var automaticTerminationDisabled = false
     private var activeAudioInterruption: ActiveAudioInterruption?
@@ -744,6 +753,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let preserveExactWording = UserDefaults.standard.bool(forKey: preserveExactWordingStorageKey)
         let keepDictationInClipboardHistory = UserDefaults.standard.bool(forKey: keepDictationInClipboardHistoryStorageKey)
         let realtimeStreamingEnabled = UserDefaults.standard.bool(forKey: realtimeStreamingEnabledStorageKey)
+        let liveSpeculativeCleanupEnabled = UserDefaults.standard.bool(forKey: liveSpeculativeCleanupEnabledStorageKey)
         let realtimeStreamingModel = UserDefaults.standard.string(forKey: realtimeStreamingModelStorageKey) ?? ""
         let dictationAudioInterruptionEnabled = UserDefaults.standard.bool(
             forKey: dictationAudioInterruptionEnabledStorageKey
@@ -828,6 +838,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         self.preserveExactWording = preserveExactWording
         self.keepDictationInClipboardHistory = keepDictationInClipboardHistory
         self.realtimeStreamingEnabled = realtimeStreamingEnabled
+        self.liveSpeculativeCleanupEnabled = liveSpeculativeCleanupEnabled
         self.realtimeStreamingModel = realtimeStreamingModel
         self.dictationAudioInterruptionEnabled = dictationAudioInterruptionEnabled
         self.isPressEnterVoiceCommandEnabled = isPressEnterVoiceCommandEnabled
@@ -2456,6 +2467,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 DispatchQueue.main.async { [self] in
                     guard self.isRecording, self.activeRecordingTriggerMode != nil else { return }
                     self.startContextCapture()
+                    if let bridge = self.liveSessionContextBridge {
+                        let captured = self.capturedContext
+                        let task = self.contextCaptureTask
+                        Task { await bridge.attach(captured: captured, task: task) }
+                    }
                     let dotScope = self.overlayManager.dotScope
                     self.audioRecorder.setRMSHandler { rms in dotScope.setRMS(rms) }
                     self.audioLevelCancellable = self.audioRecorder.$audioLevel
@@ -2900,10 +2916,19 @@ final class AppState: ObservableObject, @unchecked Sendable {
             self.incrementalTranscriber = nil
             let activeDeepgramRealtime = self.deepgramRealtimeService
             self.deepgramRealtimeService = nil
+            let activeLiveCleaner = self.liveSpeculativeCleaner
+            self.liveSpeculativeCleaner = nil
+            let activeContextBridge = self.liveSessionContextBridge
+            self.liveSessionContextBridge = nil
+            if let activeContextBridge {
+                Task { await activeContextBridge.attach(captured: sessionContext, task: inFlightContextTask) }
+            }
             self.audioRecorder.onRecordedSamples = nil
             guard let fileURL else {
                 activeIncremental?.cancel()
                 activeDeepgramRealtime?.cancel()
+                if let activeContextBridge { Task { await activeContextBridge.cancel() } }
+                if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
                 self.isTranscribing = false
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
@@ -2917,6 +2942,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
             guard self.isTranscribing else {
                 activeIncremental?.cancel()
                 activeDeepgramRealtime?.cancel()
+                if let activeContextBridge { Task { await activeContextBridge.cancel() } }
+                if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
                 self.tearDownRealtimeService()
                 self.audioRecorder.cleanup()
                 self.refreshAvailableMicrophonesIfNeeded()
@@ -2948,6 +2975,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 self.transcribingAudioFileName = nil
                 activeRealtime?.cancel()
                 activeDeepgramRealtime?.cancel()
+                if let activeContextBridge { Task { await activeContextBridge.cancel() } }
+                if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
                 activeIncremental?.cancel()
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
@@ -2958,6 +2987,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 defer {
                     activeRealtime?.cancel()
                     activeDeepgramRealtime?.cancel()
+                    if let activeContextBridge { Task { await activeContextBridge.cancel() } }
+                    if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
                     activeIncremental?.cancel()
                 }
                 do {
@@ -3043,11 +3074,98 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     }
                     let result: (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)
                     let assisted: Bool
+                    let trimmedParsedTranscript = parsedTranscript.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let canUseLiveSpeculativeResolution: Bool = {
+                        guard usedDeepgramStream,
+                              !self.preserveExactWording,
+                              case .dictation = sessionIntent,
+                              self.outputLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                              !trimmedParsedTranscript.isEmpty,
+                              self.findMatchingMacro(for: trimmedParsedTranscript) == nil else {
+                            return false
+                        }
+                        return true
+                    }()
+
                     if let assistTranscript = await assistText.value,
                        TranscriptWords.same(assistTranscript, rawTranscript),
                        let assistResult = await assistCleanup.value {
                         result = assistResult
                         assisted = true
+                    } else if canUseLiveSpeculativeResolution {
+                        assistCleanup.cancel()
+                        assisted = false
+                        let styleInstruction = WritingStyleStore.shared.instruction(
+                            appName: appContext.appName,
+                            bundleIdentifier: appContext.bundleIdentifier,
+                            windowTitle: appContext.windowTitle
+                        )
+                        let customVocab = self.customVocabulary
+                        let customSysPrompt = self.customSystemPrompt
+                        let outputLang = self.outputLanguage
+                        let dictLang = Self.dictationLanguageName(for: self.transcriptionLanguage)
+                        let appName = appContext.appName
+                        let bundleID = appContext.bundleIdentifier
+                        let winTitle = appContext.windowTitle
+                        let canSkipCleanShortTail: @Sendable (String) -> Bool = { candidate in
+                            AdaptiveCleanupRouter.canSkipLLMForCleanShortStream(
+                                transcript: candidate,
+                                usedDeepgramStream: true,
+                                outputLanguage: outputLang,
+                                styleInstruction: styleInstruction,
+                                customSystemPrompt: customSysPrompt,
+                                appName: appName,
+                                bundleIdentifier: bundleID,
+                                windowTitle: winTitle
+                            )
+                        }
+                        if let activeLiveCleaner {
+                            do {
+                                let resolution = try await activeLiveCleaner.resolve(
+                                    finalRawTranscript: trimmedParsedTranscript,
+                                    canSkipCleanShortTail: canSkipCleanShortTail,
+                                    fallbackClean: { slice in
+                                        try await postProcessingService.postProcess(
+                                            transcript: slice,
+                                            context: appContext,
+                                            customVocabulary: customVocab,
+                                            customSystemPrompt: customSysPrompt,
+                                            outputLanguage: outputLang,
+                                            dictationLanguage: dictLang,
+                                            styleInstruction: styleInstruction
+                                        )
+                                    }
+                                )
+                                result = (
+                                    VocabularyReplacements.applyStored(resolution.result.transcript),
+                                    .postProcessingSucceeded,
+                                    resolution.result.prompt
+                                )
+                            } catch is CancellationError {
+                                throw CancellationError()
+                            } catch {
+                                os_log(.error, log: recordingLog, "Post-processing failed: %{public}@", error.localizedDescription)
+                                result = (VocabularyReplacements.applyStored(trimmedParsedTranscript), .postProcessingFailedFallback, "")
+                            }
+                        } else if canSkipCleanShortTail(trimmedParsedTranscript) {
+                            result = (
+                                VocabularyReplacements.applyStored(trimmedParsedTranscript),
+                                .postProcessingSucceeded,
+                                "Model: fast-path\n\n[FastPath]\nClean short Deepgram stream bypassed redundant LLM call."
+                            )
+                        } else {
+                            result = await self.processTranscript(
+                                parsedTranscript.transcript,
+                                intent: sessionIntent,
+                                context: appContext,
+                                postProcessingService: postProcessingService,
+                                customVocabulary: customVocab,
+                                customSystemPrompt: customSysPrompt,
+                                outputLanguage: outputLang,
+                                dictationLanguage: dictLang,
+                                preserveExactWording: self.preserveExactWording
+                            )
+                        }
                     } else {
                         assistCleanup.cancel()
                         assisted = false
@@ -3309,20 +3427,77 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 os_log(.info, log: recordingLog, "Deepgram model in cooldown — skipping realtime stream")
                 return
             }
-            let service = DeepgramRealtimeService(config: .init(
-                baseURL: trimmedBase,
-                apiKey: txKey,
-                model: transcriptionModel,
-                language: resolvedTranscriptionLanguage,
-                vocabularyPrompt: VocabularyReplacements.transcriptionPrompt(fromVocabulary: customVocabulary)
-            ))
+            let contextBridge: LiveSessionContextBridge?
+            let cleaner: LiveSpeculativeCleaner?
+            if liveSpeculativeCleanupEnabled,
+               case .dictation = currentSessionIntent,
+               !preserveExactWording,
+               outputLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               CleanupTokenBudget.hasRoomForExtraCleanup() {
+                let bridge = LiveSessionContextBridge()
+                let postService = PostProcessingService(
+                    apiKey: apiKey,
+                    baseURL: apiBaseURL,
+                    preferredModel: postProcessingModel,
+                    preferredFallbackModel: postProcessingFallbackModel,
+                    instructionExecutionGuardEnabled: instructionExecutionGuardEnabled
+                )
+                let fallbackCtx = fallbackContextAtStop()
+                let vocab = customVocabulary
+                let sysPrompt = customSystemPrompt
+                let dictLang = Self.dictationLanguageName(for: transcriptionLanguage)
+                contextBridge = bridge
+                cleaner = LiveSpeculativeCleaner { slice in
+                    let ctx = try await bridge.awaitContext(fallback: { fallbackCtx })
+                    let style = WritingStyleStore.shared.instruction(
+                        appName: ctx.appName,
+                        bundleIdentifier: ctx.bundleIdentifier,
+                        windowTitle: ctx.windowTitle
+                    )
+                    return try await postService.postProcess(
+                        transcript: slice,
+                        context: ctx,
+                        customVocabulary: vocab,
+                        customSystemPrompt: sysPrompt,
+                        outputLanguage: "",
+                        dictationLanguage: dictLang,
+                        styleInstruction: style
+                    )
+                }
+            } else {
+                contextBridge = nil
+                cleaner = nil
+            }
+
+            let onFinalTranscript: (@Sendable ([String]) -> Void)? = cleaner.map { activeCleaner in
+                { @Sendable segments in
+                    Task {
+                        await activeCleaner.updateFinalizedSegments(segments)
+                    }
+                }
+            }
+            let service = DeepgramRealtimeService(
+                config: .init(
+                    baseURL: trimmedBase,
+                    apiKey: txKey,
+                    model: transcriptionModel,
+                    language: resolvedTranscriptionLanguage,
+                    vocabularyPrompt: VocabularyReplacements.transcriptionPrompt(fromVocabulary: customVocabulary)
+                ),
+                onFinalTranscript: onFinalTranscript
+            )
             do {
                 try service.start()
                 deepgramRealtimeService = service
+                liveSpeculativeCleaner = cleaner
+                liveSessionContextBridge = contextBridge
                 audioRecorder.onRecordedSamples = { [weak service] samples in
                     service?.appendPCM16(samples)
                 }
             } catch {
+                if let contextBridge { Task { await contextBridge.cancel() } }
+                if let cleaner { Task { await cleaner.cancel() } }
                 os_log(.error, log: recordingLog, "Deepgram realtime stream start failed; falling back to batch")
             }
             return
@@ -3355,6 +3530,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
         audioRecorder.onRecordedSamples = nil
         deepgramRealtimeService?.cancel()
         deepgramRealtimeService = nil
+        if let bridge = liveSessionContextBridge {
+            liveSessionContextBridge = nil
+            Task { await bridge.cancel() }
+        }
+        if let cleaner = liveSpeculativeCleaner {
+            liveSpeculativeCleaner = nil
+            Task { await cleaner.cancel() }
+        }
         incrementalTranscriber?.cancel()
         incrementalTranscriber = nil
     }

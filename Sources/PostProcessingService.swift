@@ -31,12 +31,12 @@ enum PostProcessingError: LocalizedError {
     }
 }
 
-struct PostProcessingResult {
+struct PostProcessingResult: Sendable {
     let transcript: String
     let prompt: String
 }
 
-final class PostProcessingService {
+final class PostProcessingService: Sendable {
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     static let defaultSystemPrompt = """
@@ -399,7 +399,10 @@ Behavior:
     }
 
     private func resolvedPrimaryModel() -> String {
-        preferredModel.isEmpty ? defaultModel : preferredModel
+        if !preferredModel.isEmpty {
+            return preferredModel
+        }
+        return ModelConfiguration.llmModels(forBaseURL: baseURL).first ?? defaultModel
     }
 
     private func resolvedRetryModel(for primaryModel: String) -> String? {
@@ -412,6 +415,12 @@ Behavior:
         if primaryModel == "gpt-oss-120b" {
             return "qwen-3.8-27b"
         }
+        if primaryModel == "@cf/meta/llama-3.3-70b-instruct-fp8-fast" {
+            return "@cf/mistralai/mistral-small-3.1-24b-instruct"
+        }
+        if primaryModel == "@cf/mistralai/mistral-small-3.1-24b-instruct" {
+            return "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+        }
         if primaryModel == defaultModel {
             return defaultFallbackModel
         }
@@ -419,6 +428,23 @@ Behavior:
             return defaultModel
         }
         return nil
+    }
+
+    private func applyCloudflareMaxTokensIfNeeded(
+        to payload: inout [String: Any],
+        sourceText: String,
+        minimum: Int = 256,
+        multiplier: Int = 4
+    ) {
+        // Cloudflare Workers AI defaults to 256 output tokens when unspecified, which truncates
+        // long dictations. Size max_tokens dynamically to keep short calls fast and long ones intact.
+        guard URL(string: baseURL)?.host?.lowercased() == "api.cloudflare.com",
+              payload["max_completion_tokens"] == nil,
+              payload["max_tokens"] == nil else {
+            return
+        }
+        let wordCount = sourceText.split(whereSeparator: { $0.isWhitespace }).count
+        payload["max_tokens"] = min(postProcessingMaxCompletionTokens, max(minimum, wordCount * multiplier))
     }
 
     private func process(
@@ -508,6 +534,7 @@ Model: \(model)
             defaultMaxCompletionTokens: postProcessingMaxCompletionTokens,
             baseURL: baseURL
         )) { _, new in new }
+        applyCloudflareMaxTokensIfNeeded(to: &payload, sourceText: transcript)
 
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
@@ -659,6 +686,7 @@ Model: \(model)
             defaultMaxCompletionTokens: postProcessingMaxCompletionTokens,
             baseURL: baseURL
         )) { _, new in new }
+        applyCloudflareMaxTokensIfNeeded(to: &payload, sourceText: selectedText, minimum: 512, multiplier: 5)
 
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
@@ -850,6 +878,7 @@ Model: \(model)
             defaultMaxCompletionTokens: postProcessingMaxCompletionTokens,
             baseURL: baseURL
         )) { _, new in new }
+        applyCloudflareMaxTokensIfNeeded(to: &payload, sourceText: transcript, minimum: 256, multiplier: 4)
 
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
