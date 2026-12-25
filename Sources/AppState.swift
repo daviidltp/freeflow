@@ -1408,17 +1408,28 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     intent: item.intent,
                     selectedText: item.selectedText
                 )
-                let result = await self.processTranscript(
-                    parsedTranscript.transcript,
+                let result: (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)
+                if self.transcriptionEngine == .cohere, localFailure == nil, let local = self.finishLocally(
+                    parsedTranscript.transcript.trimmingCharacters(in: .whitespacesAndNewlines),
                     intent: restoredIntent,
-                    context: restoredContext,
-                    postProcessingService: postProcessingService,
-                    customVocabulary: capturedCustomVocabulary,
-                    customSystemPrompt: capturedCustomSystemPrompt,
-                    outputLanguage: self.outputLanguage,
-                    dictationLanguage: Self.dictationLanguageName(for: self.transcriptionLanguage),
-                    preserveExactWording: self.preserveExactWording
-                )
+                    appName: item.contextAppName,
+                    bundleIdentifier: item.contextBundleIdentifier,
+                    windowTitle: item.contextWindowTitle
+                ) {
+                    result = local
+                } else {
+                    result = await self.processTranscript(
+                        parsedTranscript.transcript,
+                        intent: restoredIntent,
+                        context: restoredContext,
+                        postProcessingService: postProcessingService,
+                        customVocabulary: capturedCustomVocabulary,
+                        customSystemPrompt: capturedCustomSystemPrompt,
+                        outputLanguage: self.outputLanguage,
+                        dictationLanguage: Self.dictationLanguageName(for: self.transcriptionLanguage),
+                        preserveExactWording: self.preserveExactWording
+                    )
+                }
                 finalTranscript = result.finalTranscript
                 processingStatus = Self.cloudFallbackStatus(
                     Self.localFallbackStatus(
@@ -2761,6 +2772,46 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// Estilo que el Mac sabe aplicar solo, o `nil` si hace falta el LLM.
+    private func localWritingStyle(appName: String?, bundleIdentifier: String?, windowTitle: String?) -> WritingStyle? {
+        let store = WritingStyleStore.shared
+        let style = store.style(for: store.group(
+            appName: appName, bundleIdentifier: bundleIdentifier, windowTitle: windowTitle
+        ))
+        return CohereCleanupRouter.canBypassLLM(
+            outputLanguage: outputLanguage,
+            customSystemPrompt: customSystemPrompt,
+            style: style,
+            customStyleInstruction: store.customInstruction(for: style)
+        ) ? style : nil
+    }
+
+    /// Texto final de un dictado de Cohere sin salir del Mac, o `nil` si hace falta el LLM.
+    private func finishLocally(
+        _ transcript: String,
+        intent: SessionIntent,
+        appName: String?,
+        bundleIdentifier: String?,
+        windowTitle: String?
+    ) -> (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)? {
+        guard !preserveExactWording,
+              case .dictation = intent,
+              !transcript.isEmpty,
+              findMatchingMacro(for: transcript) == nil,
+              let style = localWritingStyle(
+                  appName: appName, bundleIdentifier: bundleIdentifier, windowTitle: windowTitle
+              ) else { return nil }
+        return (
+            LocalTextFinisher.finish(
+                VocabularyReplacements.applyStored(transcript),
+                style: style,
+                vocabulary: VocabularyMatcher.parseTerms(from: customVocabulary)
+            ),
+            .postProcessingSucceeded,
+            "Model: local-clean\n\n[LocalClean]\nCohere Transcribe 2 local transcript cleaned on-device without LLM call."
+        )
+    }
+
     private func processTranscript(
         _ rawTranscript: String,
         intent: SessionIntent,
@@ -3193,39 +3244,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         return true
                     }()
 
-                    let writingStyle = WritingStyleStore.shared.style(for: WritingStyleStore.shared.group(
+                    if usedCohereLocal, let local = self.finishLocally(
+                        trimmedParsedTranscript,
+                        intent: sessionIntent,
                         appName: appContext.appName,
                         bundleIdentifier: appContext.bundleIdentifier,
                         windowTitle: appContext.windowTitle
-                    ))
-                    let canBypassLLMForCohere: Bool = {
-                        guard usedCohereLocal,
-                              !self.preserveExactWording,
-                              case .dictation = sessionIntent,
-                              !trimmedParsedTranscript.isEmpty,
-                              self.findMatchingMacro(for: trimmedParsedTranscript) == nil else {
-                            return false
-                        }
-                        return CohereCleanupRouter.canBypassLLM(
-                            outputLanguage: self.outputLanguage,
-                            customSystemPrompt: self.customSystemPrompt,
-                            style: writingStyle,
-                            customStyleInstruction: WritingStyleStore.shared.customInstruction(for: writingStyle)
-                        )
-                    }()
-
-                    if canBypassLLMForCohere {
+                    ) {
                         assistCleanup.cancel()
                         assisted = false
-                        result = (
-                            LocalTextFinisher.finish(
-                                VocabularyReplacements.applyStored(trimmedParsedTranscript),
-                                style: writingStyle,
-                                vocabulary: VocabularyMatcher.parseTerms(from: self.customVocabulary)
-                            ),
-                            .postProcessingSucceeded,
-                            "Model: local-clean\n\n[LocalClean]\nCohere Transcribe 2 local transcript cleaned on-device without LLM call."
-                        )
+                        result = local
                     } else if let assistTranscript = await assistText.value,
                        TranscriptWords.same(assistTranscript, rawTranscript),
                        let assistResult = await assistCleanup.value {
@@ -3725,9 +3753,19 @@ final class AppState: ObservableObject, @unchecked Sendable {
         lastContextScreenshotDataURL = nil
         lastContextScreenshotStatus = "Collecting screenshot..."
 
+        let isLocalDictation: Bool
+        if transcriptionEngine == .cohere, case .dictation = currentSessionIntent {
+            isLocalDictation = true
+        } else {
+            isLocalDictation = false
+        }
+
         contextCaptureTask = Task { [weak self] in
             guard let self else { return nil }
-            let context = await self.contextService.collectContext()
+            let context = await self.contextService.collectContext { app, bundle, window in
+                !isLocalDictation
+                    || self.localWritingStyle(appName: app, bundleIdentifier: bundle, windowTitle: window) == nil
+            }
             await MainActor.run {
                 self.capturedContext = context
                 self.lastContextSummary = context.contextSummary

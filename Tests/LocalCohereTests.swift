@@ -255,6 +255,17 @@ enum LocalCohereTests {
         let count = text2?.split(separator: " ").count ?? 0
         TestSupport.expect((114...126).contains(count), "expected about 120 words, got \(count)")
 
+        // Tras una pausa que cierra la frase, un final dicho en voz baja también se transcribe.
+        let murmured = CohereLiveTranscriber(language: "es") { samples, _ in
+            words(Array(repeating: "ya", count: samples.count * 2 / rate).joined(separator: " "))
+        }
+        await dictate(speech(9.0, amplitude: 10_000) + silence(1.0), to: murmured)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        await dictate(speech(2.0, amplitude: 400), to: murmured)
+        let text5 = try? await murmured.finish()
+        let spoken = text5?.split(separator: " ").count ?? 0
+        TestSupport.expect(spoken >= 23, "a quiet ending must not be lost, got \(spoken) words")
+
         // Con ruido y sin palabras la ventana tampoco crece sin tope.
         let noise = SampleCounts()
         let wordless = CohereLiveTranscriber(language: "es") { samples, _ in

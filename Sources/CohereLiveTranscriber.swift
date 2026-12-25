@@ -203,8 +203,10 @@ final class CohereLiveTranscriber: @unchecked Sendable {
             commit(draft, at: draft.endFrame)
             lastSpeechFrame = -1
         } else if let draft, window >= Self.maximumWindowFrames {
-            guard draft.isWhole else { return startDraft(whole: true) }
-            commit(draft, at: forcedCut(in: draft))
+            let cut = forcedCut(in: draft)
+            // Un borrador que se quedó muy atrás no puede cortar antes de lo ya cerrado.
+            guard draft.isWhole, cut > committedEnd else { return startDraft(whole: true) }
+            commit(draft, at: cut)
         } else if (silence >= Self.draftPauseFrames && fresh > Self.minimumNewFrames) || fresh > Self.refreshFrames {
             startDraft(whole: false)
         }
@@ -233,10 +235,16 @@ final class CohereLiveTranscriber: @unchecked Sendable {
         let end = Self.seconds(cut)
         committed = join(finished.words).filter { ($0.start + $0.end) / 2 < end }
         committedEnd = cut
-        draft = nil
         windowStart = max(windowStart, quietestFrame(
             in: max(0, cut - Self.overlapFrames.longest)..<max(1, cut - Self.overlapFrames.shortest)
         ))
+        // Lo que suena tras el corte ya está transcrito: sirve de borrador de la ventana nueva.
+        let start = Self.seconds(windowStart)
+        draft = finished.endFrame > cut ? Draft(
+            endFrame: finished.endFrame,
+            words: finished.words.filter { ($0.start + $0.end) / 2 >= start },
+            isWhole: false
+        ) : nil
         // Solo se guarda el audio que aún puede hacer falta.
         let removable = (windowStart - firstStoredFrame) * Self.frameSamples
         if removable > 0 {
@@ -328,7 +336,7 @@ final class CohereLiveTranscriber: @unchecked Sendable {
     private func lastWords() async throws -> [TimedWord] {
         let (reusable, request, window): ([TimedWord]?, Request, [Int16]) = lock.withLock {
             let audible = lastAudibleFrame()
-            if audible < 0 || (draft == nil && lastSpeechFrame < 0 && !committed.isEmpty) {
+            if audible < 0 {
                 return (committed, wholeWindow, [])
             }
             if let draft, draft.endFrame > audible {
