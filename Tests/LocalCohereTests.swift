@@ -23,7 +23,7 @@ private final class SampleCounts: @unchecked Sendable {
 }
 
 enum LocalCohereTests {
-    private static let rate = CoherePauseChunker.sampleRate
+    private static let rate = CohereLiveTranscriber.sampleRate
 
     private static func speech(_ seconds: Double, amplitude: Double = 3_000) -> [Int16] {
         (0..<Int(seconds * Double(rate))).map { Int16(amplitude * sin(Double($0) * 0.2)) }
@@ -33,47 +33,25 @@ enum LocalCohereTests {
         Array(repeating: 20, count: Int(seconds * Double(rate)))
     }
 
-    private static func runChunker(_ audio: [Int16], block: Int = 1_600) -> [Int] {
-        var chunker = CoherePauseChunker()
-        var cuts: [Int] = []
-        var idx = 0
-        while idx < audio.count {
-            let end = min(idx + block, audio.count)
-            cuts += chunker.append(Array(audio[idx..<end]))
-            idx = end
+    /// Entrega el audio como el micro y deja terminar cada borrador antes de seguir.
+    private static func dictate(_ audio: [Int16], to transcriber: CohereLiveTranscriber) async {
+        var start = 0
+        while start < audio.count {
+            let end = min(start + 1_600, audio.count)
+            transcriber.append(Array(audio[start..<end]))
+            start = end
+            try? await Task.sleep(nanoseconds: 1_000_000)
         }
-        return cuts
     }
 
     static func run() async {
-        testPauseChunker()
         testLocalTranscriptCleaner()
         testVocabularyMatcher()
         testCleanupRouter()
         testLanguageNormalization()
         testChunkJoiner()
-        await testIncrementalTranscriber()
+        await testLiveTranscriber()
         await testLocalEngineCloudFallback()
-    }
-
-    private static func testPauseChunker() {
-        // Corta tras >= 10 s con pausa >= 0,6 s.
-        let naturalCuts = runChunker(speech(11.0) + silence(0.8) + speech(4.0))
-        TestSupport.expectEqual(naturalCuts.count, 1)
-        TestSupport.expect(naturalCuts[0] >= 11 * rate && naturalCuts[0] <= Int(11.8 * Double(rate)), "cut falls inside pause")
-
-        // No corta si el tramo lleva < 10 s o la pausa es < 0,6 s.
-        TestSupport.expectEqual(runChunker(speech(7.0) + silence(1.0) + speech(3.0)), [])
-        TestSupport.expectEqual(runChunker(speech(12.0) + silence(0.3) + speech(4.0)), [])
-
-        // Si se habla sin pausa hasta 28 s, fuerza corte en el tramo más suave de los últimos 2 s.
-        let dipAt26_5s = speech(26.5, amplitude: 3_000) + speech(0.4, amplitude: 300) + speech(3.1, amplitude: 3_000)
-        let forcedCuts = runChunker(dipAt26_5s)
-        TestSupport.expectEqual(forcedCuts.count, 1)
-        TestSupport.expect(
-            forcedCuts[0] >= Int(26.4 * Double(rate)) && forcedCuts[0] <= Int(27.0 * Double(rate)),
-            "forced cut picks quietest dip before 28s"
-        )
     }
 
     private static func testLocalTranscriptCleaner() {
@@ -299,53 +277,78 @@ enum LocalCohereTests {
         TestSupport.expectEqual(CohereChunkJoiner.join("Hola.", "", overlapSeconds: 3), nil)
     }
 
-    private static func testIncrementalTranscriber() async {
-        // El segundo trozo repite el final del primero y se empalma con una sola llamada.
-        let overlapped = SampleCounts()
-        let overlapping = CohereIncrementalTranscriber(language: "es") { samples, _ in
-            overlapped.append(samples.count)
-            return overlapped.values.count == 1 ? "Mira la lista, por favor. Y..." : "por favor. Y luego me avisas."
+    private static func testLiveTranscriber() async {
+        // Si callas antes de soltar, el borrador ya está hecho: soltar no transcribe nada más.
+        let ready = SampleCounts()
+        let paused = CohereLiveTranscriber(language: "es") { samples, _ in
+            ready.append(samples.count)
+            return "Hola, ¿qué tal?"
         }
-        overlapping.append(speech(11.0) + silence(0.8) + speech(3.0))
-        let merged = try? await overlapping.finish()
-        TestSupport.expectEqual(merged, "Mira la lista, por favor. Y luego me avisas.")
-        TestSupport.expectEqual(overlapped.values.count, 2)
-        TestSupport.expect(overlapped.values[1] > 5 * rate && overlapped.values[1] < 8 * rate, "second chunk carries the overlap")
+        await dictate(speech(2.0) + silence(0.5), to: paused)
+        let callsBeforeRelease = ready.values.count
+        let text1 = try? await paused.finish()
+        TestSupport.expectEqual(text1, "Hola, ¿qué tal?")
+        TestSupport.expectEqual(ready.values.count, callsBeforeRelease)
 
-        // Trozo y solape nunca superan la ventana de 30 s del modelo.
+        // Si sueltas hablando, transcribe la ventana entera, sin perder el final.
+        let live = SampleCounts()
+        let interrupted = CohereLiveTranscriber(language: "es") { samples, _ in
+            live.append(samples.count)
+            return "Todo"
+        }
+        await dictate(speech(1.5), to: interrupted)
+        _ = try? await interrupted.finish()
+        TestSupport.expectEqual(live.values.last, Int(1.5 * Double(rate)))
+
+        // Dure lo que dure, al soltar nunca queda más que la última ventana.
         let long = SampleCounts()
-        let longDictation = CohereIncrementalTranscriber(language: "es") { samples, _ in
+        let endless = CohereLiveTranscriber(language: "es") { samples, _ in
             long.append(samples.count)
             return ""
         }
-        longDictation.append(speech(70))
-        _ = try? await longDictation.finish()
-        TestSupport.expect(long.values.allSatisfy { $0 <= CohereIncrementalTranscriber.maximumRequestSamples }, "requests fit the model window")
+        await dictate(speech(70), to: endless)
+        _ = try? await endless.finish()
+        TestSupport.expect(long.values.allSatisfy { $0 <= 19 * rate }, "every request stays short")
 
-        // Si el solape no coincide, transcribe el trozo solo para no perder ni repetir palabras.
-        let calls = AtomicCounter()
-        let transcriber = CohereIncrementalTranscriber(language: "es") { _, _ in
-            calls.increment()
-            return calls.count == 1 ? "O sea." : "Noto diferencia."
+        // Una pausa clara cierra la ventana; la siguiente repite unos segundos y se empalma.
+        let overlapping = CohereLiveTranscriber(language: "es") { samples, _ in
+            samples.count >= 8 * rate ? "Mira la lista, por favor. Y..." : "por favor. Y luego me avisas."
         }
-        transcriber.append(speech(11.0))
-        transcriber.append(silence(0.8))
-        transcriber.append(speech(3.0))
-        let joined = try? await transcriber.finish()
-        TestSupport.expectEqual(calls.count, 3)
-        TestSupport.expectEqual(joined, "O sea, noto diferencia.")
+        await dictate(speech(9.0) + silence(0.8) + speech(2.0) + silence(0.4), to: overlapping)
+        let text2 = try? await overlapping.finish()
+        TestSupport.expectEqual(text2, "Mira la lista, por favor. Y luego me avisas.")
 
-        // Cola de silencio puro al final no dispara segunda llamada.
-        let silentTailCalls = AtomicCounter()
-        let silentTail = CohereIncrementalTranscriber(language: "es") { _, _ in
-            silentTailCalls.increment()
-            return "Solo el primer trozo."
+        // Un borrador lento y ya inútil se corta al soltar: no hay que esperarlo.
+        let slow = CohereLiveTranscriber(language: "es") { samples, _ in
+            if samples.count < 3 * rate { try await Task.sleep(nanoseconds: 5_000_000_000) }
+            return "Entero"
         }
-        silentTail.append(speech(11.0))
-        silentTail.append(silence(1.5))
-        let onlyFirst = try? await silentTail.finish()
-        TestSupport.expectEqual(silentTailCalls.count, 1)
-        TestSupport.expectEqual(onlyFirst, "Solo el primer trozo.")
+        await dictate(speech(2.0) + silence(0.3) + speech(2.0), to: slow)
+        let start = ContinuousClock.now
+        let text3 = try? await slow.finish()
+        TestSupport.expectEqual(text3, "Entero")
+        TestSupport.expect(ContinuousClock.now - start < .seconds(2), "a stale draft must not delay the text")
+
+        // Si el motor falla, el error llega a la app para que use la reserva.
+        let broken = CohereLiveTranscriber(language: "es") { _, _ in throw FakeCohereError() }
+        await dictate(speech(1.0) + silence(0.3), to: broken)
+        do {
+            _ = try await broken.finish()
+            TestSupport.expect(false, "engine errors must reach the app")
+        } catch {
+            TestSupport.expect(error is FakeCohereError, "unexpected error")
+        }
+
+        // Solo silencio: ni una llamada.
+        let quiet = SampleCounts()
+        let nothing = CohereLiveTranscriber(language: "es") { samples, _ in
+            quiet.append(samples.count)
+            return "Gracias."
+        }
+        await dictate(silence(2.0), to: nothing)
+        let text4 = try? await nothing.finish()
+        TestSupport.expectEqual(text4, "")
+        TestSupport.expectEqual(quiet.values.count, 0)
     }
 
     private static func testLocalEngineCloudFallback() async {

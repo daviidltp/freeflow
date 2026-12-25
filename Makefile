@@ -43,6 +43,7 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/TemperatureCapabilityCache.swift \
 	Sources/TranscriptionService.swift \
 	Sources/IncrementalTranscription.swift \
+	Sources/CohereLiveTranscriber.swift \
 	Sources/LocalCohereEngine.swift \
 	Sources/LocalTranscriptCleaner.swift \
 	Sources/LocalParakeetEngine.swift \

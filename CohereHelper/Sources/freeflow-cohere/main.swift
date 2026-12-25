@@ -7,11 +7,13 @@ import Foundation
 // - Al arrancar escribe {"event":"loading"} y, con el modelo listo, {"event":"ready"}.
 // - Entrada: {"id": 1, "pcm": "<PCM16 mono de 16 kHz en base64>", "language": "es"}.
 //   Salida: {"id": 1, "text": "..."} o {"id": 1, "error": "..."}. El audio no toca el disco.
+// - {"cancel": 1} corta esa petición, esté en cola o a medias; no se responde.
 // - {"id": 2, "warm": true} transcribe un segundo de silencio para despertar la GPU.
 // - Si no puede cargar el modelo escribe {"event":"error","message":"..."} y sale con código 1.
 
 struct Request: Decodable {
-    let id: Int
+    let id: Int?
+    let cancel: Int?
     let pcm: String?
     let language: String?
     let warm: Bool?
@@ -45,6 +47,7 @@ final class Engine {
         }
         self.model = model
         self.session = session
+        transcribe_set_abort_callback(session, { _ in inbox.shouldAbort }, nil)
     }
 
     // ggml exige soltar los recursos de Metal antes de que el proceso termine.
@@ -83,34 +86,76 @@ func samples(fromBase64 text: String) -> [Float]? {
     }
 }
 
+/// Peticiones pendientes, compartidas entre el hilo que lee y el que calcula.
+final class Inbox: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var requests: [(id: Int, request: Request)] = []
+    private var current: Int?
+    private var isCurrentCancelled = false
+    private var isClosed = false
+
+    func push(_ id: Int, _ request: Request) {
+        condition.withLock {
+            requests.append((id, request))
+            condition.signal()
+        }
+    }
+
+    func cancel(_ id: Int) {
+        condition.withLock {
+            requests.removeAll { $0.id == id }
+            if current == id { isCurrentCancelled = true }
+        }
+    }
+
+    func close() {
+        condition.withLock {
+            isClosed = true
+            condition.signal()
+        }
+    }
+
+    func next() -> (id: Int, request: Request)? {
+        condition.withLock {
+            current = nil
+            while requests.isEmpty, !isClosed { condition.wait() }
+            guard !requests.isEmpty else { return nil }
+            let next = requests.removeFirst()
+            current = next.id
+            isCurrentCancelled = false
+            return next
+        }
+    }
+
+    var shouldAbort: Bool { condition.withLock { isCurrentCancelled } }
+}
+
+let inbox = Inbox()
+
 func serve(_ engine: Engine) {
-    let decoder = JSONDecoder()
-    while let line = readLine() {
-        guard let request = try? decoder.decode(Request.self, from: Data(line.utf8)) else { continue }
+    while let (id, request) = inbox.next() {
         if request.warm == true {
             _ = try? engine.transcribe([Float](repeating: 0, count: 16_000), language: "es")
-            emit(["id": request.id, "text": ""])
+            emit(["id": id, "text": ""])
             continue
         }
         guard let pcm = request.pcm, let audio = samples(fromBase64: pcm) else {
-            emit(["id": request.id, "error": "falta el audio"])
+            emit(["id": id, "error": "falta el audio"])
             continue
         }
         guard audio.count >= 1_600 else {
-            emit(["id": request.id, "text": ""])
+            emit(["id": id, "text": ""])
             continue
         }
-        let normalizedLanguage: String? = {
-            let trimmed = request.language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-            guard !trimmed.isEmpty, trimmed != "auto", trimmed != "multi" else { return nil }
-            return trimmed
-        }()
+        let language = request.language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let isAutomatic = language.isEmpty || language == "auto" || language == "multi"
         do {
-            emit(["id": request.id, "text": try engine.transcribe(audio, language: normalizedLanguage)])
+            let text = try engine.transcribe(audio, language: isAutomatic ? nil : language)
+            emit(["id": id, "text": text])
         } catch let error as HelperError {
-            emit(["id": request.id, "error": error.message])
+            if !inbox.shouldAbort { emit(["id": id, "error": error.message]) }
         } catch {
-            emit(["id": request.id, "error": "\(error)"])
+            emit(["id": id, "error": "\(error)"])
         }
     }
 }
@@ -125,6 +170,18 @@ guard CommandLine.arguments.count > 1 else {
 do {
     let engine = try Engine(path: CommandLine.arguments[1])
     emit(["event": "ready"])
+    Thread.detachNewThread {
+        let decoder = JSONDecoder()
+        while let line = readLine() {
+            guard let request = try? decoder.decode(Request.self, from: Data(line.utf8)) else { continue }
+            if let id = request.cancel {
+                inbox.cancel(id)
+            } else if let id = request.id {
+                inbox.push(id, request)
+            }
+        }
+        inbox.close()
+    }
     serve(engine)
 } catch let error as HelperError {
     emit(["event": "error", "message": error.message])

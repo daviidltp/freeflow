@@ -679,7 +679,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var liveSpeculativeCleaner: LiveSpeculativeCleaner?
     private var liveSessionContextBridge: LiveSessionContextBridge?
     private var incrementalTranscriber: IncrementalTranscriber?
-    private var cohereIncrementalTranscriber: CohereIncrementalTranscriber?
+    private var cohereIncrementalTranscriber: CohereLiveTranscriber?
     private var cohereDeepgramSidecar: DeepgramRealtimeService?
     private var automaticTerminationDisabled = false
     private var activeAudioInterruption: ActiveAudioInterruption?
@@ -3738,7 +3738,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// referencia de nombres propios (0 ms extra porque cierra antes que el último trozo local).
     private func startCohereIncrementalTranscription() {
         guard transcriptionEngine == .cohere else { return }
-        let transcriber = CohereIncrementalTranscriber(language: resolvedTranscriptionLanguage)
+        let transcriber = CohereLiveTranscriber(language: resolvedTranscriptionLanguage)
         cohereIncrementalTranscriber = transcriber
 
         var sidecar: DeepgramRealtimeService?
