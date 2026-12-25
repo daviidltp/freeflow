@@ -204,19 +204,23 @@ final class CohereLiveTranscriber: @unchecked Sendable {
             lastSpeechFrame = -1
         } else if let draft, window >= Self.maximumWindowFrames {
             guard draft.isWhole else { return startDraft(whole: true) }
-            if let cut = forcedCut(in: draft) { commit(draft, at: cut) }
+            commit(draft, at: forcedCut(in: draft))
         } else if (silence >= Self.draftPauseFrames && fresh > Self.minimumNewFrames) || fresh > Self.refreshFrames {
             startDraft(whole: false)
         }
     }
 
-    /// El hueco más largo entre las últimas palabras que ya tienen margen detrás.
-    private func forcedCut(in draft: Draft) -> Int? {
+    /// El hueco más largo entre las últimas palabras que ya tienen margen detrás. Si no hay
+    /// palabras (ruido), el instante más silencioso: la ventana nunca crece sin tope.
+    private func forcedCut(in draft: Draft) -> Int {
         let limit = Self.seconds(draft.endFrame - Self.forcedCutMargin)
         let words = draft.words.filter { $0.start >= Self.seconds(committedEnd) && $0.end < limit }
         let gaps = zip(words, words.dropFirst()).map { (length: $1.start - $0.end, middle: ($0.end + $1.start) / 2) }
         // Solo la segunda mitad: cortar pronto dejaría la ventana casi igual de larga.
-        guard let longest = gaps.suffix((gaps.count + 1) / 2).max(by: { $0.length < $1.length }) else { return nil }
+        guard let longest = gaps.suffix((gaps.count + 1) / 2).max(by: { $0.length < $1.length }) else {
+            let latest = draft.endFrame - Self.forcedCutMargin
+            return quietestFrame(in: (latest - 50)..<latest)
+        }
         return Int(longest.middle * Double(Self.sampleRate / Self.frameSamples))
     }
 

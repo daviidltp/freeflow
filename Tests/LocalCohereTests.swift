@@ -255,6 +255,16 @@ enum LocalCohereTests {
         let count = text2?.split(separator: " ").count ?? 0
         TestSupport.expect((114...126).contains(count), "expected about 120 words, got \(count)")
 
+        // Con ruido y sin palabras la ventana tampoco crece sin tope.
+        let noise = SampleCounts()
+        let wordless = CohereLiveTranscriber(language: "es") { samples, _ in
+            noise.append(samples.count)
+            return []
+        }
+        await dictate(speech(60), to: wordless)
+        _ = try? await wordless.finish()
+        TestSupport.expect(noise.values.allSatisfy { $0 <= 20 * rate }, "noise must not grow the window")
+
         // Un borrador lento y ya inútil se corta al soltar: no hay que esperarlo.
         let slow = CohereLiveTranscriber(language: "es") { samples, _ in
             if samples.count < 3 * rate { try await Task.sleep(nanoseconds: 5_000_000_000) }
