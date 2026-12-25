@@ -362,7 +362,10 @@ enum CohereChunkJoiner {
         let head = nextWords.prefix(reach + maximumUnmatchedWords).map(key)
         guard !tail.isEmpty, !head.isEmpty else { return nil }
 
-        var best = (length: 0, tailStart: 0, headStart: 0)
+        // Lo repetido debería acabar justo en el corte y empezar con el trozo nuevo. Cada palabra
+        // que sobra resta, para que una repetición al hablar («la que tenía, o sea, la que tengo»)
+        // no gane por ser más larga y se coma lo de en medio.
+        var best = (score: -Double.infinity, length: 0, tailStart: 0, headStart: 0)
         var lengths = [Int](repeating: 0, count: head.count + 1)
         for tailIndex in tail.indices {
             var diagonal = 0
@@ -371,17 +374,18 @@ enum CohereChunkJoiner {
                 let isMatch = !tail[tailIndex].isEmpty && tail[tailIndex] == head[headIndex]
                 lengths[headIndex + 1] = isMatch ? diagonal + 1 : 0
                 diagonal = above
-                // En empate gana la coincidencia más cercana al corte.
-                if lengths[headIndex + 1] >= max(best.length, 1) {
-                    let length = lengths[headIndex + 1]
-                    best = (length, tailIndex - length + 1, headIndex - length + 1)
+                let length = lengths[headIndex + 1]
+                let headStart = headIndex - length + 1
+                let unmatchedTail = tail.count - 1 - tailIndex
+                guard length >= minimumMatchingWords, headStart <= maximumUnmatchedWords,
+                      unmatchedTail <= maximumUnmatchedWords else { continue }
+                let score = Double(length) - 0.5 * Double(headStart + unmatchedTail)
+                if score >= best.score {
+                    best = (score, length, tailIndex - length + 1, headStart)
                 }
             }
         }
-        let unmatchedTail = tail.count - best.tailStart - best.length
-        guard best.length >= minimumMatchingWords,
-              unmatchedTail <= maximumUnmatchedWords,
-              best.headStart <= maximumUnmatchedWords else { return nil }
+        guard best.length > 0 else { return nil }
 
         let middle = best.length / 2
         let kept = previousWords.count - tail.count + best.tailStart + middle

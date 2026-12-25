@@ -203,6 +203,15 @@ enum LocalCohereTests {
             ),
             "O sea, primero abre la lista. O sea, luego mira la fecha y borra la lista. O sea, todo."
         )
+        // Quien se corrige repitiendo palabras no pierde lo de en medio.
+        TestSupport.expectEqual(
+            CohereChunkJoiner.join(
+                "Compara la lista de ayer con la que tenemos",
+                "que tenemos, o sea, con la que acabamos de hacer.",
+                overlapSeconds: 2
+            ),
+            "Compara la lista de ayer con la que tenemos, o sea, con la que acabamos de hacer."
+        )
         // Sin coincidencia fiable no une: una sola palabra común no basta.
         TestSupport.expectEqual(CohereChunkJoiner.join("Hola a todos.", "Mañana voy a casa.", overlapSeconds: 3), nil)
         TestSupport.expectEqual(CohereChunkJoiner.join("Hola.", "", overlapSeconds: 3), nil)
