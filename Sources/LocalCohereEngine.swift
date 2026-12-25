@@ -28,7 +28,7 @@ enum LocalCohereError: LocalizedError, Equatable {
 }
 
 /// Lanza el ayudante `freeflow-cohere` (Contents/Helpers) una sola vez, mantiene el modelo
-/// mapeado en memoria (~210 MB reales con mmap) y recibe audio PCM16 en base64 sin tocar disco.
+/// mapeado desde el disco (ocupa memoria al dictar y macOS la recupera después) y recibe audio PCM16 en base64 sin tocar disco.
 /// Todo su estado mutable se toca solo desde `queue` (y `status`, solo en el hilo principal).
 final class LocalCohereEngine: ObservableObject, @unchecked Sendable {
     static let shared = LocalCohereEngine()
@@ -243,6 +243,9 @@ final class LocalCohereEngine: ObservableObject, @unchecked Sendable {
         process.executableURL = helperURL
         process.arguments = [modelURL.path]
         process.qualityOfService = .userInteractive
+        // El motor fija el modelo en memoria mientras se usa; pasado este rato macOS puede recuperarla.
+        process.environment = ProcessInfo.processInfo.environment
+            .merging(["GGML_METAL_RESIDENCY_KEEP_ALIVE_S": "15"]) { _, new in new }
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
         process.standardInput = stdinPipe
