@@ -225,27 +225,11 @@ final class LocalCohereEngine: ObservableObject, @unchecked Sendable {
     func transcribe(fileURL: URL, language: String?) async throws -> String {
         let samples = try Self.readSamples(fileURL)
         guard !samples.isEmpty else { return "" }
-        var chunker = CoherePauseChunker()
-        let cuts = chunker.append(samples)
-        var texts: [String] = []
-        var start = 0
-        for cut in cuts {
-            guard cut > start, cut <= samples.count else { continue }
-            let slice = AudioUploadCompressor.trimSilence(Array(samples[start..<cut]))
-            if slice.hasSpeech, slice.samples.count >= 4_000 {
-                let text = try await transcribe(samples: slice.samples, language: language)
-                if !text.isEmpty { texts.append(text) }
-            }
-            start = cut
+        let transcriber = CohereIncrementalTranscriber(language: language) { samples, language in
+            try await self.transcribe(samples: samples, language: language)
         }
-        if start < samples.count {
-            let tail = AudioUploadCompressor.trimSilence(Array(samples[start...]))
-            if tail.hasSpeech, tail.samples.count >= 4_000 {
-                let text = try await transcribe(samples: tail.samples, language: language)
-                if !text.isEmpty { texts.append(text) }
-            }
-        }
-        return LocalTranscriptCleaner.healBoundarySplits(IncrementalTranscriber.join(texts))
+        transcriber.append(samples)
+        return try await transcriber.finish()
     }
 
     static func normalizedLanguageCode(_ language: String?) -> String? {
@@ -403,12 +387,68 @@ final class LocalCohereEngine: ObservableObject, @unchecked Sendable {
     }
 }
 
+/// Une dos trozos transcritos que comparten unos segundos de audio. Busca las palabras que
+/// aparecen en ambos y empalma por el medio: así se descartan el final del primero y el
+/// principio del segundo, que es donde el modelo inventa puntos y mayúsculas.
+enum CohereChunkJoiner {
+    static let minimumMatchingWords = 2
+    static let maximumUnmatchedWords = 6
+
+    /// `nil` si no hay coincidencia fiable; quien llama debe transcribir el trozo sin solape.
+    static func join(_ previous: String, _ next: String, overlapSeconds: Double) -> String? {
+        let previousWords = previous.split(whereSeparator: \.isWhitespace).map(String.init)
+        let nextWords = next.split(whereSeparator: \.isWhitespace).map(String.init)
+        // Al hablar muy deprisa se dicen unas 4,5 palabras por segundo.
+        let reach = Int(overlapSeconds * 4.5) + 8
+        let tail = previousWords.suffix(reach).map(key)
+        let head = nextWords.prefix(reach + maximumUnmatchedWords).map(key)
+        guard !tail.isEmpty, !head.isEmpty else { return nil }
+
+        var best = (length: 0, tailStart: 0, headStart: 0)
+        var lengths = [Int](repeating: 0, count: head.count + 1)
+        for tailIndex in tail.indices {
+            var diagonal = 0
+            for headIndex in head.indices {
+                let above = lengths[headIndex + 1]
+                let isMatch = !tail[tailIndex].isEmpty && tail[tailIndex] == head[headIndex]
+                lengths[headIndex + 1] = isMatch ? diagonal + 1 : 0
+                diagonal = above
+                // En empate gana la coincidencia más cercana al corte.
+                if lengths[headIndex + 1] >= max(best.length, 1) {
+                    let length = lengths[headIndex + 1]
+                    best = (length, tailIndex - length + 1, headIndex - length + 1)
+                }
+            }
+        }
+        let unmatchedTail = tail.count - best.tailStart - best.length
+        guard best.length >= minimumMatchingWords,
+              unmatchedTail <= maximumUnmatchedWords,
+              best.headStart <= maximumUnmatchedWords else { return nil }
+
+        let middle = best.length / 2
+        let kept = previousWords.count - tail.count + best.tailStart + middle
+        return (previousWords.prefix(kept) + nextWords.dropFirst(best.headStart + middle))
+            .joined(separator: " ")
+    }
+
+    private static func key(_ word: String) -> String {
+        word.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es"))
+            .filter { $0.isLetter || $0.isNumber }
+    }
+}
+
 /// Transcribe en el Mac con Cohere Transcribe 2 mientras hablas, cortando en las pausas.
-/// Al soltar la tecla solo falta el último trozo (~0,3 s).
+/// Cada trozo repite los últimos segundos del anterior para que el modelo no parta frases.
+/// Al soltar la tecla solo falta el último trozo.
 final class CohereIncrementalTranscriber: @unchecked Sendable {
     typealias ChunkTranscriber = @Sendable ([Int16], String?) async throws -> String
 
     static let minimumSpeechSamples = 4_000 // 0,25 s
+    static let overlapSamples = 3 * CoherePauseChunker.sampleRate
+    /// El solape empieza en el instante más silencioso a ±1 s de su sitio, para no partir una palabra.
+    static let overlapSlackSamples = CoherePauseChunker.sampleRate
+    /// Trozo y solape juntos no pueden pasar de la ventana de 30 s del modelo.
+    static let maximumRequestSamples = 30 * CoherePauseChunker.sampleRate
 
     private let language: String?
     private let transcribeChunk: ChunkTranscriber
@@ -416,7 +456,10 @@ final class CohereIncrementalTranscriber: @unchecked Sendable {
     private var chunker = CoherePauseChunker()
     private var pending: [Int16] = []
     private var pendingStart = 0
-    private var chunkTasks: [Task<String, Error>] = []
+    /// Final del audio ya cortado, de donde sale el solape del trozo siguiente.
+    private var context: [Int16] = []
+    /// Devuelve todo el texto hasta el final de su trozo.
+    private var lastTask: Task<String, Error>?
     private var isClosed = false
 
     init(
@@ -432,10 +475,8 @@ final class CohereIncrementalTranscriber: @unchecked Sendable {
     /// Llamado en la cola de captura de audio con muestras PCM16 a 16 kHz.
     func append(_ samples: [Int16]) {
         lock.lock()
-        guard !isClosed else {
-            lock.unlock()
-            return
-        }
+        defer { lock.unlock() }
+        guard !isClosed else { return }
         pending.append(contentsOf: samples)
         for cut in chunker.append(samples) {
             let count = cut - pendingStart
@@ -443,65 +484,92 @@ final class CohereIncrementalTranscriber: @unchecked Sendable {
             let audio = Array(pending.prefix(count))
             pending.removeFirst(count)
             pendingStart = cut
-            let previous = chunkTasks.last
-            let language = self.language
-            let transcribeChunk = self.transcribeChunk
-            let task = Task<String, Error> {
-                // Serializa contra el ayudante manteniendo el orden de los trozos.
-                _ = try? await previous?.value
-                try Task.checkCancellation()
-                let trimmed = AudioUploadCompressor.trimSilence(audio)
-                guard trimmed.hasSpeech, trimmed.samples.count >= Self.minimumSpeechSamples else {
-                    return ""
-                }
-                return try await transcribeChunk(trimmed.samples, language)
-            }
-            chunkTasks.append(task)
+            enqueue(audio)
         }
-        lock.unlock()
     }
 
     func cancel() {
-        let tasks: [Task<String, Error>] = lock.withLock {
+        let task: Task<String, Error>? = lock.withLock {
             isClosed = true
             pending = []
-            return chunkTasks
+            return lastTask
         }
-        tasks.forEach { $0.cancel() }
+        task?.cancel()
     }
 
     func finish() async throws -> String {
-        let (tasks, trailingSamples): ([Task<String, Error>], [Int16]) = lock.withLock {
+        let task: Task<String, Error>? = lock.withLock {
             isClosed = true
-            let captured = pending
+            // Si el final superase 28 s (raro), se parte para respetar la ventana del modelo.
+            var start = 0
+            while start < pending.count {
+                let end = min(start + CoherePauseChunker.maximumChunkSamples, pending.count)
+                enqueue(Array(pending[start..<end]))
+                start = end
+            }
             pending = []
-            return (chunkTasks, captured)
+            return lastTask
         }
         return try await withTaskCancellationHandler {
-            var texts: [String] = []
-            for task in tasks {
-                texts.append(try await task.value)
-            }
+            let text = try await task?.value ?? ""
             try Task.checkCancellation()
-            let trimmedTail = AudioUploadCompressor.trimSilence(trailingSamples)
-            if trimmedTail.hasSpeech, trimmedTail.samples.count >= Self.minimumSpeechSamples {
-                // Si el final superase 28 s (raro), se parte para respetar la ventana del modelo.
-                var tailStart = 0
-                let tailSamples = trimmedTail.samples
-                while tailStart < tailSamples.count {
-                    let end = min(tailStart + CoherePauseChunker.maximumChunkSamples, tailSamples.count)
-                    let slice = Array(tailSamples[tailStart..<end])
-                    if slice.count >= Self.minimumSpeechSamples {
-                        texts.append(try await transcribeChunk(slice, language))
-                    }
-                    tailStart = end
-                }
-            }
-            os_log(.info, log: cohereLog, "Cohere incremental finished with %d chunk(s)", tasks.count + 1)
-            return LocalTranscriptCleaner.healBoundarySplits(IncrementalTranscriber.join(texts))
+            return LocalTranscriptCleaner.healBoundarySplits(text)
         } onCancel: {
-            tasks.forEach { $0.cancel() }
+            task?.cancel()
         }
+    }
+
+    /// Solo con `lock` tomado. Encadena el trozo tras el anterior para mantener el orden.
+    private func enqueue(_ audio: [Int16]) {
+        let overlap = Self.overlap(from: context, chunkCount: audio.count)
+        context = Array((context + audio).suffix(Self.overlapSamples + Self.overlapSlackSamples))
+        let previous = lastTask
+        let language = self.language
+        let transcribeChunk = self.transcribeChunk
+        lastTask = Task<String, Error> {
+            try await withTaskCancellationHandler {
+                let before = try await previous?.value ?? ""
+                try Task.checkCancellation()
+                let trimmed = AudioUploadCompressor.trimSilence(audio)
+                guard trimmed.hasSpeech, trimmed.samples.count >= Self.minimumSpeechSamples else {
+                    return before
+                }
+                if !before.isEmpty, !overlap.isEmpty {
+                    let request = AudioUploadCompressor.trimSilence(overlap + audio).samples
+                    let text = try await transcribeChunk(request, language)
+                    let seconds = Double(overlap.count) / Double(CoherePauseChunker.sampleRate)
+                    if let joined = CohereChunkJoiner.join(before, text, overlapSeconds: seconds) {
+                        return joined
+                    }
+                    os_log(.info, log: cohereLog, "Cohere overlap did not match; retrying the chunk alone")
+                    try Task.checkCancellation()
+                }
+                return IncrementalTranscriber.join([before, try await transcribeChunk(trimmed.samples, language)])
+            } onCancel: {
+                previous?.cancel()
+            }
+        }
+    }
+
+    static func overlap(from context: [Int16], chunkCount: Int) -> [Int16] {
+        let available = min(context.count, maximumRequestSamples - chunkCount)
+        let longest = min(available, overlapSamples + overlapSlackSamples)
+        let shortest = overlapSamples - overlapSlackSamples
+        // Con menos de 2 s no hay palabras suficientes para empalmar.
+        guard longest >= shortest else { return [] }
+        let frame = CoherePauseChunker.frameSamples
+        var bestStart = context.count - longest
+        var bestEnergy = Double.infinity
+        var start = context.count - longest
+        while start + frame <= context.count, start <= context.count - shortest {
+            let energy = context[start..<(start + frame)].reduce(0.0) { $0 + Double($1) * Double($1) }
+            if energy < bestEnergy {
+                bestEnergy = energy
+                bestStart = start
+            }
+            start += frame
+        }
+        return Array(context[bestStart...])
     }
 }
 

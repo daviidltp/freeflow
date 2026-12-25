@@ -15,6 +15,13 @@ private final class AtomicCounter: @unchecked Sendable {
     var count: Int { lock.withLock { value } }
 }
 
+private final class SampleCounts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [Int] = []
+    func append(_ count: Int) { lock.withLock { counts.append(count) } }
+    var values: [Int] { lock.withLock { counts } }
+}
+
 enum LocalCohereTests {
     private static let rate = CoherePauseChunker.sampleRate
 
@@ -44,6 +51,7 @@ enum LocalCohereTests {
         testVocabularyMatcher()
         testCleanupRouter()
         testLanguageNormalization()
+        testChunkJoiner()
         await testIncrementalTranscriber()
         await testLocalEngineCloudFallback()
     }
@@ -263,7 +271,58 @@ enum LocalCohereTests {
         TestSupport.expectEqual(LocalCohereEngine.normalizedLanguageCode(nil), nil)
     }
 
+    private static func testChunkJoiner() {
+        // Empalma por las palabras repetidas y descarta el punto y la mayúscula inventados en el corte.
+        TestSupport.expectEqual(
+            CohereChunkJoiner.join(
+                "Mira si el sistema está cambiando las respuestas, ¿vale? O...",
+                "las respuestas, ¿vale? O si está haciendo que conteste peor.",
+                overlapSeconds: 3
+            ),
+            "Mira si el sistema está cambiando las respuestas, ¿vale? O si está haciendo que conteste peor."
+        )
+        TestSupport.expectEqual(
+            CohereChunkJoiner.join("No sé por qué lo hace.", "se por qué lo hace así siempre.", overlapSeconds: 3),
+            "No sé por qué lo hace así siempre."
+        )
+        // Una frase repetida lejos del corte no se confunde con el solape.
+        TestSupport.expectEqual(
+            CohereChunkJoiner.join(
+                "O sea, primero abre la lista. O sea, luego mira la fecha.",
+                "luego mira la fecha y borra la lista. O sea, todo.",
+                overlapSeconds: 3
+            ),
+            "O sea, primero abre la lista. O sea, luego mira la fecha y borra la lista. O sea, todo."
+        )
+        // Sin coincidencia fiable no une: una sola palabra común no basta.
+        TestSupport.expectEqual(CohereChunkJoiner.join("Hola a todos.", "Mañana voy a casa.", overlapSeconds: 3), nil)
+        TestSupport.expectEqual(CohereChunkJoiner.join("Hola.", "", overlapSeconds: 3), nil)
+    }
+
     private static func testIncrementalTranscriber() async {
+        // El segundo trozo repite el final del primero y se empalma con una sola llamada.
+        let overlapped = SampleCounts()
+        let overlapping = CohereIncrementalTranscriber(language: "es") { samples, _ in
+            overlapped.append(samples.count)
+            return overlapped.values.count == 1 ? "Mira la lista, por favor. Y..." : "por favor. Y luego me avisas."
+        }
+        overlapping.append(speech(11.0) + silence(0.8) + speech(3.0))
+        let merged = try? await overlapping.finish()
+        TestSupport.expectEqual(merged, "Mira la lista, por favor. Y luego me avisas.")
+        TestSupport.expectEqual(overlapped.values.count, 2)
+        TestSupport.expect(overlapped.values[1] > 5 * rate && overlapped.values[1] < 8 * rate, "second chunk carries the overlap")
+
+        // Trozo y solape nunca superan la ventana de 30 s del modelo.
+        let long = SampleCounts()
+        let longDictation = CohereIncrementalTranscriber(language: "es") { samples, _ in
+            long.append(samples.count)
+            return ""
+        }
+        longDictation.append(speech(70))
+        _ = try? await longDictation.finish()
+        TestSupport.expect(long.values.allSatisfy { $0 <= CohereIncrementalTranscriber.maximumRequestSamples }, "requests fit the model window")
+
+        // Si el solape no coincide, transcribe el trozo solo para no perder ni repetir palabras.
         let calls = AtomicCounter()
         let transcriber = CohereIncrementalTranscriber(language: "es") { _, _ in
             calls.increment()
@@ -273,7 +332,7 @@ enum LocalCohereTests {
         transcriber.append(silence(0.8))
         transcriber.append(speech(3.0))
         let joined = try? await transcriber.finish()
-        TestSupport.expectEqual(calls.count, 2)
+        TestSupport.expectEqual(calls.count, 3)
         TestSupport.expectEqual(joined, "O sea, noto diferencia.")
 
         // Cola de silencio puro al final no dispara segunda llamada.
