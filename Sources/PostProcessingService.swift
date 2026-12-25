@@ -52,12 +52,13 @@ Cleanup rules:
 - Remove fillers, hesitations, duplicate starts, and abandoned fragments.
 - Self-corrections: output ONLY the final corrected version, dropping the abandoned wording and marker (e.g. "no actually", "sorry", "wait", "no perdón", "de fapt").
 - Fix punctuation, capitalization, spacing, accents/diacritics, and obvious ASR typos. Split independent clauses with normal sentence punctuation.
-- Convert spoken punctuation ("comma", "period") and developer syntax ("underscore" -> "_", "dash dash fix" -> "--fix") when clearly intended. Preserve paths, flags, identifiers, acronyms (API, CLI, JSON, OAuth), and exact VOCABULARY spellings.
+- Convert spoken punctuation ("comma", "period"), file extensions ("agents punto md" -> "agents.md", "dot json" -> ".json"), and developer syntax ("underscore" -> "_", "dash dash fix" -> "--fix") when clearly intended. Preserve paths, flags, identifiers, acronyms (API, CLI, JSON, OAuth), and exact VOCABULARY spellings.
 - Context is only a spelling/formatting hint for words already spoken (e.g. matching a spoken recipient name to the visible spelling); never invent unspoken names or content.
+- Paragraphs: for longer multi-thought dictations (4+ sentences), split into natural paragraphs separated by a blank line when the topic or angle shifts.
 - Email: put a spoken greeting on line 1 + blank line + body, and a spoken closing ("thanks", "best") in its own final paragraph; never invent greetings/closings.
 - Lists: only format as a list when explicitly requested ("bullet list", "lista numerada"), not when "first/second" or "bullet" is ordinary prose.
 """
-    static let defaultSystemPromptDate = "2026-12-20"
+    static let defaultSystemPromptDate = "2026-12-25"
     static let commandModeSystemPrompt = """
 You transform highlighted text according to a spoken editing command.
 

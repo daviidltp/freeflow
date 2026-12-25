@@ -43,7 +43,10 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/TemperatureCapabilityCache.swift \
 	Sources/TranscriptionService.swift \
 	Sources/IncrementalTranscription.swift \
+	Sources/LocalCohereEngine.swift \
+	Sources/LocalTranscriptCleaner.swift \
 	Sources/LocalParakeetEngine.swift \
+	Sources/VocabularyMatcher.swift \
 	Sources/UpdateManager.swift \
 	Sources/ShortcutCore/DictationShortcutSessionController.swift \
 	Sources/ShortcutCore/ShortcutMatcher.swift \
@@ -54,10 +57,14 @@ YAML_FILES = $(shell find .github -type f \( -name '*.yml' -o -name '*.yaml' \) 
 RESOURCES = $(CONTENTS)/Resources
 # Ayudante que transcribe en local con Parakeet (paquete Swift aparte, ver ParakeetHelper/).
 PARAKEET_DIR = ParakeetHelper
+# Ayudante que transcribe en local con Cohere Transcribe 2 (ver CohereHelper/).
+COHERE_DIR = CohereHelper
 ifeq ($(ARCH),universal)
 PARAKEET_BUILD_FLAGS = --arch arm64 --arch x86_64
+COHERE_BUILD_FLAGS = --arch arm64 --arch x86_64
 else
 PARAKEET_BUILD_FLAGS = --arch $(ARCH)
+COHERE_BUILD_FLAGS = --arch $(ARCH)
 endif
 ARCH ?= $(shell uname -m)
 
@@ -72,7 +79,7 @@ ICON_SOURCE = Resources/AppIcon-Source.png
 ICON_ICNS = Resources/AppIcon.icns
 endif
 
-.PHONY: all check clean run icon dmg codesign-dmg notarize test typecheck validate parakeet-helper
+.PHONY: all check clean run icon dmg codesign-dmg notarize test typecheck validate parakeet-helper cohere-helper
 
 all: $(APP_EXECUTABLE_TARGET)
 
@@ -119,14 +126,24 @@ endif
 	@plutil -replace NSSpeechRecognitionUsageDescription -string "$(APP_NAME) needs speech recognition to convert your voice to text." "$(CONTENTS)/Info.plist"
 	@plutil -replace NSAccessibilityUsageDescription -string "$(APP_NAME) needs accessibility access to detect the text cursor position and paste transcribed text." "$(CONTENTS)/Info.plist"
 	@swift build -c release --package-path $(PARAKEET_DIR) $(PARAKEET_BUILD_FLAGS)
-	@mkdir -p "$(CONTENTS)/Helpers"
+	@swift build -c release --package-path $(COHERE_DIR) $(COHERE_BUILD_FLAGS)
+	@mkdir -p "$(CONTENTS)/Helpers" "$(CONTENTS)/Frameworks"
 	@cp "$$(swift build -c release --package-path $(PARAKEET_DIR) $(PARAKEET_BUILD_FLAGS) --show-bin-path)/freeflow-parakeet" "$(CONTENTS)/Helpers/freeflow-parakeet"
+	@COHERE_BIN="$$(swift build -c release --package-path $(COHERE_DIR) $(COHERE_BUILD_FLAGS) --show-bin-path)"; \
+		cp "$$COHERE_BIN/freeflow-cohere" "$(CONTENTS)/Helpers/freeflow-cohere"; \
+		rm -rf "$(CONTENTS)/Frameworks/CTranscribe.framework"; \
+		cp -R "$$COHERE_BIN/CTranscribe.framework" "$(CONTENTS)/Frameworks/CTranscribe.framework"
+	@codesign --force --options runtime --sign "$(CODESIGN_IDENTITY)" "$(CONTENTS)/Frameworks/CTranscribe.framework"
 	@codesign --force --options runtime --sign "$(CODESIGN_IDENTITY)" "$(CONTENTS)/Helpers/freeflow-parakeet"
+	@codesign --force --options runtime --sign "$(CODESIGN_IDENTITY)" "$(CONTENTS)/Helpers/freeflow-cohere"
 	@codesign --force --options runtime --sign "$(CODESIGN_IDENTITY)" --entitlements FreeFlow.entitlements "$(APP_BUNDLE)"
 	@echo "Built $(APP_BUNDLE)"
 
 parakeet-helper:
 	swift build -c release --package-path $(PARAKEET_DIR) $(PARAKEET_BUILD_FLAGS)
+
+cohere-helper:
+	swift build -c release --package-path $(COHERE_DIR) $(COHERE_BUILD_FLAGS)
 
 check: typecheck test validate
 

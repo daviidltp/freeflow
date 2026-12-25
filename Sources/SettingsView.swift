@@ -768,6 +768,7 @@ struct GeneralSettingsView: View {
     @State private var showsFastModeSheet = false
     @State private var showsAdvanced = false
     @ObservedObject private var parakeet = LocalParakeetEngine.shared
+    @ObservedObject private var cohere = LocalCohereEngine.shared
     @State private var screensVersion = 0
     @State private var apiDraft = APIConfigurationDraft()
     @State private var advancedProviderSettingsExpanded = false
@@ -877,6 +878,7 @@ struct GeneralSettingsView: View {
 
     private var engineValue: String {
         switch appState.transcriptionEngine {
+        case .cohere: return "Cohere Transcribe 2"
         case .parakeet: return "Parakeet v3"
         case .cloud: return Self.modelLabel(appState.transcriptionModel)
         }
@@ -896,6 +898,16 @@ struct GeneralSettingsView: View {
         switch appState.transcriptionEngine {
         case .cloud:
             return "En la nube, con tu proveedor."
+        case .cohere:
+            switch cohere.status {
+            case .ready: return "En tu Mac, sin cuota. Listo."
+            case .loading: return "En tu Mac. Cargando el modelo…"
+            case .stopped:
+                return LocalCohereEngine.isModelAvailable
+                    ? "En tu Mac. Se carga al dictar."
+                    : "Falta el modelo GGUF en el SSD o en Application Support."
+            case let .failed(message): return "No se pudo cargar: \(message)"
+            }
         case .parakeet:
             switch parakeet.status {
             case .ready: return "En tu Mac, sin internet. Listo."
@@ -975,6 +987,7 @@ struct GeneralSettingsView: View {
             SettingsRow("Modelo de voz", icon: "waveform", detail: engineDetail) {
                 SettingsMenu(engineValue) {
                     Section("En tu Mac") {
+                        Button("Cohere Transcribe 2") { appState.transcriptionEngine = .cohere }
                         Button("Parakeet v3") { appState.transcriptionEngine = .parakeet }
                     }
                     Section("En la nube") {

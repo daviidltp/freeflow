@@ -500,14 +500,20 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// OpenAI Realtime WebSocket. Reduces wall-clock latency between "stop"
     /// and text-ready because most of the transcription work happens while
     /// the user is still speaking.
-    /// Dónde se transcribe: en la nube o en el Mac con Parakeet.
+    /// Dónde se transcribe: en la nube, o en el Mac con Cohere Transcribe 2 o Parakeet.
     @Published var transcriptionEngine: TranscriptionEngine = TranscriptionEngine.current {
         didSet {
             TranscriptionEngine.current = transcriptionEngine
-            if transcriptionEngine == .parakeet || LocalParakeetEngine.isModelDownloaded {
-                LocalParakeetEngine.shared.warmUp()
-            } else {
+            if transcriptionEngine == .cohere {
                 LocalParakeetEngine.shared.stop()
+                LocalCohereEngine.shared.warmUp()
+            } else {
+                LocalCohereEngine.shared.stop()
+                if transcriptionEngine == .parakeet || LocalParakeetEngine.isModelDownloaded {
+                    LocalParakeetEngine.shared.warmUp()
+                } else {
+                    LocalParakeetEngine.shared.stop()
+                }
             }
         }
     }
@@ -673,6 +679,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var liveSpeculativeCleaner: LiveSpeculativeCleaner?
     private var liveSessionContextBridge: LiveSessionContextBridge?
     private var incrementalTranscriber: IncrementalTranscriber?
+    private var cohereIncrementalTranscriber: CohereIncrementalTranscriber?
+    private var cohereDeepgramSidecar: DeepgramRealtimeService?
     private var automaticTerminationDisabled = false
     private var activeAudioInterruption: ActiveAudioInterruption?
     private var pendingOverlayDismissToken: UUID?
@@ -1174,6 +1182,19 @@ final class AppState: ObservableObject, @unchecked Sendable {
         )
     }
 
+    private func makeCloudFallbackTranscriptionService() -> TranscriptionService? {
+        let key = resolvedTranscriptionAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return nil }
+        return try? TranscriptionService(
+            apiKey: key,
+            baseURL: resolvedTranscriptionBaseURL,
+            transcriptionModel: transcriptionModel,
+            language: resolvedTranscriptionLanguage,
+            vocabularyPrompt: VocabularyReplacements.transcriptionPrompt(fromVocabulary: customVocabulary),
+            engine: .cloud
+        )
+    }
+
     private var resolvedTranscriptionLanguage: String? {
         let normalized = Self.normalizeTranscriptionLanguage(transcriptionLanguage)
         return normalized.isEmpty ? nil : normalized
@@ -1342,16 +1363,40 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         Task {
             do {
-                let transcriptionService = try makeTranscriptionService()
-                let transcriptResult = try await LocalTranscriptionFallback.transcribe(
-                    isAvailable: LocalTranscriptionFallback.isAvailable(
-                        engine: self.transcriptionEngine,
-                        modelDownloaded: LocalParakeetEngine.isModelDownloaded
-                    ),
-                    cloud: { try await transcriptionService.transcribe(fileURL: audioURL) },
-                    local: { try await LocalParakeetEngine.shared.transcribe(fileURL: audioURL) }
-                )
-                let rawTranscript = transcriptResult.text
+                let rawTranscript: String
+                let cloudFailure: String?
+                let localFailure: String?
+                if self.transcriptionEngine == .cohere {
+                    let cloudService = self.makeCloudFallbackTranscriptionService()
+                    let lang = self.resolvedTranscriptionLanguage
+                    let cohereResult = try await LocalEngineCloudFallback.transcribe(
+                        cloudAvailable: cloudService != nil,
+                        local: {
+                            let text = try await LocalCohereEngine.shared.transcribe(fileURL: audioURL, language: lang)
+                            let cleaned = LocalTranscriptCleaner.clean(text)
+                            return VocabularyMatcher.apply(to: cleaned, cloudReference: nil, vocabulary: capturedCustomVocabulary)
+                        },
+                        cloud: {
+                            try await cloudService!.transcribe(fileURL: audioURL)
+                        }
+                    )
+                    rawTranscript = cohereResult.text
+                    cloudFailure = nil
+                    localFailure = cohereResult.localFailure
+                } else {
+                    let transcriptionService = try makeTranscriptionService()
+                    let transcriptResult = try await LocalTranscriptionFallback.transcribe(
+                        isAvailable: LocalTranscriptionFallback.isAvailable(
+                            engine: self.transcriptionEngine,
+                            modelDownloaded: LocalParakeetEngine.isModelDownloaded
+                        ),
+                        cloud: { try await transcriptionService.transcribe(fileURL: audioURL) },
+                        local: { try await LocalParakeetEngine.shared.transcribe(fileURL: audioURL) }
+                    )
+                    rawTranscript = transcriptResult.text
+                    cloudFailure = transcriptResult.cloudFailure
+                    localFailure = nil
+                }
                 let parsedTranscript = Self.parseTranscriptCommands(
                     from: rawTranscript,
                     pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
@@ -1376,13 +1421,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     preserveExactWording: self.preserveExactWording
                 )
                 finalTranscript = result.finalTranscript
-                processingStatus = Self.localFallbackStatus(
-                    Self.statusMessage(
-                        for: result.outcome,
-                        parsedTranscript: parsedTranscript,
-                        isRetry: true
+                processingStatus = Self.cloudFallbackStatus(
+                    Self.localFallbackStatus(
+                        Self.statusMessage(
+                            for: result.outcome,
+                            parsedTranscript: parsedTranscript,
+                            isRetry: true
+                        ),
+                        cloudFailure: cloudFailure
                     ),
-                    cloudFailure: transcriptResult.cloudFailure
+                    localFailure: localFailure
                 )
                 postProcessingPrompt = result.prompt
 
@@ -2450,11 +2498,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
             }
         }
 
-        startRealtimeStreamingIfEnabled()
-        startIncrementalTranscriptionIfEnabled()
-        if transcriptionEngine == .parakeet || LocalParakeetEngine.isModelDownloaded {
-            // Despierta Parakeet mientras hablas para que al terminar responda enseguida.
-            LocalParakeetEngine.shared.prewarm()
+        if transcriptionEngine == .cohere {
+            LocalCohereEngine.shared.prewarm()
+            startCohereIncrementalTranscription()
+        } else {
+            startRealtimeStreamingIfEnabled()
+            startIncrementalTranscriptionIfEnabled()
+            if transcriptionEngine == .parakeet || LocalParakeetEngine.isModelDownloaded {
+                // Despierta Parakeet mientras hablas para que al terminar responda enseguida.
+                LocalParakeetEngine.shared.prewarm()
+            }
         }
 
         // Start engine on background thread so UI isn't blocked
@@ -2642,6 +2695,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private static func localFallbackStatus(_ status: String, cloudFailure: String?) -> String {
         guard let cloudFailure else { return status }
         return "Transcribed on this Mac with Parakeet (cloud failed: \(cloudFailure)); \(status)"
+    }
+
+    /// Deja constancia en el historial de que se recurrió a la nube porque Cohere falló.
+    private static func cloudFallbackStatus(_ status: String, localFailure: String?) -> String {
+        guard let localFailure else { return status }
+        return "Transcribed in cloud (Cohere unavailable: \(localFailure)); \(status)"
     }
 
     func playAlertSound(named name: String) {
@@ -2914,6 +2973,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
             guard let self else { return }
             let activeIncremental = self.incrementalTranscriber
             self.incrementalTranscriber = nil
+            let activeCohereIncremental = self.cohereIncrementalTranscriber
+            self.cohereIncrementalTranscriber = nil
+            let activeCohereSidecar = self.cohereDeepgramSidecar
+            self.cohereDeepgramSidecar = nil
             let activeDeepgramRealtime = self.deepgramRealtimeService
             self.deepgramRealtimeService = nil
             let activeLiveCleaner = self.liveSpeculativeCleaner
@@ -2926,6 +2989,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
             self.audioRecorder.onRecordedSamples = nil
             guard let fileURL else {
                 activeIncremental?.cancel()
+                activeCohereIncremental?.cancel()
+                activeCohereSidecar?.cancel()
                 activeDeepgramRealtime?.cancel()
                 if let activeContextBridge { Task { await activeContextBridge.cancel() } }
                 if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
@@ -2941,6 +3006,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
             guard self.isTranscribing else {
                 activeIncremental?.cancel()
+                activeCohereIncremental?.cancel()
+                activeCohereSidecar?.cancel()
                 activeDeepgramRealtime?.cancel()
                 if let activeContextBridge { Task { await activeContextBridge.cancel() } }
                 if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
@@ -2978,6 +3045,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 if let activeContextBridge { Task { await activeContextBridge.cancel() } }
                 if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
                 activeIncremental?.cancel()
+                activeCohereIncremental?.cancel()
+                activeCohereSidecar?.cancel()
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
                 self.refreshAvailableMicrophonesIfNeeded()
@@ -2990,6 +3059,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     if let activeContextBridge { Task { await activeContextBridge.cancel() } }
                     if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
                     activeIncremental?.cancel()
+                    activeCohereIncremental?.cancel()
+                    activeCohereSidecar?.cancel()
                 }
                 do {
                     let transcriptionService = try self.makeTranscriptionService()
@@ -3027,28 +3098,97 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         )
                     }
                     var usedDeepgramStream = false
-                    let transcriptResult = try await LocalTranscriptionFallback.transcribe(
-                        isAvailable: LocalTranscriptionFallback.isAvailable(
-                            engine: self.transcriptionEngine,
-                            modelDownloaded: LocalParakeetEngine.isModelDownloaded
-                        ),
-                        cloud: {
-                            let resolved = try await Self.resolveRawTranscript(
-                                realtimeService: activeRealtime,
-                                deepgramRealtimeService: activeDeepgramRealtime,
-                                incrementalTranscriber: activeIncremental,
-                                fileService: transcriptionService,
-                                fileURL: transcriptionFileURL
-                            )
-                            usedDeepgramStream = resolved.usedDeepgramStream
-                            return resolved.text
-                        },
-                        local: {
-                            try await LocalParakeetEngine.shared.transcribe(fileURL: transcriptionFileURL)
+                    var usedCohereLocal = false
+                    var usedCohereSidecar = false
+                    let rawTranscript: String
+                    let cloudFailure: String?
+                    let localFailure: String?
+
+                    if self.transcriptionEngine == .cohere {
+                        // Cierra el sidecar de Deepgram en paralelo para que llegue antes que Cohere (0 ms extra).
+                        let sidecarTask: Task<String?, Never>? = activeCohereSidecar.map { sidecar in
+                            Task<String?, Never> {
+                                try? await sidecar.finalizeAndAwaitTranscript(timeoutSeconds: 2.0)
+                            }
                         }
-                    )
-                    let rawTranscript = transcriptResult.text
-                    let transcribedLocally = transcriptResult.cloudFailure != nil
+                        let cloudFallback = self.makeCloudFallbackTranscriptionService()
+                        let resolvedLang = self.resolvedTranscriptionLanguage
+                        let cohereResult = try await LocalEngineCloudFallback.transcribe(
+                            cloudAvailable: cloudFallback != nil || sidecarTask != nil,
+                            local: {
+                                if let activeCohereIncremental {
+                                    return try await activeCohereIncremental.finish()
+                                }
+                                return try await LocalCohereEngine.shared.transcribe(
+                                    fileURL: transcriptionFileURL,
+                                    language: resolvedLang
+                                )
+                            },
+                            cloud: {
+                                if let sidecarTask,
+                                   let sidecarText = await sidecarTask.value,
+                                   !sidecarText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    usedDeepgramStream = true
+                                    return sidecarText
+                                }
+                                guard let cloudFallback else {
+                                    throw LocalCohereError.notRunning
+                                }
+                                return try await cloudFallback.transcribe(fileURL: transcriptionFileURL)
+                            }
+                        )
+                        cloudFailure = nil
+                        localFailure = cohereResult.localFailure
+                        if cohereResult.localFailure == nil {
+                            usedCohereLocal = true
+                            // Espera como máximo 150 ms al sidecar para corregir nombres propios sin añadir latencia.
+                            let sidecarRef: String?
+                            if let sidecarTask {
+                                sidecarRef = await Self.awaitWithTimeout(sidecarTask, seconds: 0.15)
+                                if sidecarRef == nil {
+                                    sidecarTask.cancel()
+                                    activeCohereSidecar?.cancel()
+                                } else {
+                                    usedCohereSidecar = true
+                                }
+                            } else {
+                                sidecarRef = nil
+                            }
+                            let cleanedLocal = LocalTranscriptCleaner.clean(cohereResult.text)
+                            rawTranscript = VocabularyMatcher.apply(
+                                to: cleanedLocal,
+                                cloudReference: sidecarRef,
+                                vocabulary: self.customVocabulary
+                            )
+                        } else {
+                            rawTranscript = cohereResult.text
+                        }
+                    } else {
+                        let transcriptResult = try await LocalTranscriptionFallback.transcribe(
+                            isAvailable: LocalTranscriptionFallback.isAvailable(
+                                engine: self.transcriptionEngine,
+                                modelDownloaded: LocalParakeetEngine.isModelDownloaded
+                            ),
+                            cloud: {
+                                let resolved = try await Self.resolveRawTranscript(
+                                    realtimeService: activeRealtime,
+                                    deepgramRealtimeService: activeDeepgramRealtime,
+                                    incrementalTranscriber: activeIncremental,
+                                    fileService: transcriptionService,
+                                    fileURL: transcriptionFileURL
+                                )
+                                usedDeepgramStream = resolved.usedDeepgramStream
+                                return resolved.text
+                            },
+                            local: {
+                                try await LocalParakeetEngine.shared.transcribe(fileURL: transcriptionFileURL)
+                            }
+                        )
+                        rawTranscript = transcriptResult.text
+                        cloudFailure = transcriptResult.cloudFailure
+                        localFailure = nil
+                    }
+                    let transcribedLocally = cloudFailure != nil
                     let timingTranscribed = ContinuousClock.now
                     let parsedTranscript = Self.parseTranscriptCommands(
                         from: rawTranscript,
@@ -3087,7 +3227,40 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         return true
                     }()
 
-                    if let assistTranscript = await assistText.value,
+                    let canBypassLLMForCohere: Bool = {
+                        guard usedCohereLocal,
+                              !self.preserveExactWording,
+                              case .dictation = sessionIntent,
+                              !trimmedParsedTranscript.isEmpty,
+                              self.findMatchingMacro(for: trimmedParsedTranscript) == nil else {
+                            return false
+                        }
+                        let styleInstruction = WritingStyleStore.shared.instruction(
+                            appName: appContext.appName,
+                            bundleIdentifier: appContext.bundleIdentifier,
+                            windowTitle: appContext.windowTitle
+                        )
+                        return CohereCleanupRouter.canBypassLLM(
+                            cleanedTranscript: trimmedParsedTranscript,
+                            recordedSeconds: recordedSeconds,
+                            outputLanguage: self.outputLanguage,
+                            styleInstruction: styleInstruction,
+                            customSystemPrompt: self.customSystemPrompt,
+                            appName: appContext.appName,
+                            bundleIdentifier: appContext.bundleIdentifier,
+                            windowTitle: appContext.windowTitle
+                        )
+                    }()
+
+                    if canBypassLLMForCohere {
+                        assistCleanup.cancel()
+                        assisted = false
+                        result = (
+                            VocabularyReplacements.applyStored(trimmedParsedTranscript),
+                            .postProcessingSucceeded,
+                            "Model: local-clean\n\n[LocalClean]\nCohere Transcribe 2 local transcript cleaned on-device without LLM call."
+                        )
+                    } else if let assistTranscript = await assistText.value,
                        TranscriptWords.same(assistTranscript, rawTranscript),
                        let assistResult = await assistCleanup.value {
                         result = assistResult
@@ -3184,16 +3357,27 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     try Task.checkCancellation()
 
                     let timingDone = ContinuousClock.now
+                    let loggedTranscriptionModel: String = {
+                        if usedCohereLocal {
+                            return TranscriptionEngine.cohereModelName
+                                + (activeCohereIncremental != nil ? "+inc" : "")
+                                + (usedCohereSidecar ? "+dic" : "")
+                        }
+                        if transcribedLocally {
+                            return TranscriptionEngine.parakeetModelName
+                        }
+                        if usedDeepgramStream {
+                            return "\(activeDeepgramRealtime?.effectiveModel ?? activeCohereSidecar?.effectiveModel ?? transcriptionService.effectiveTranscriptionModel)+stream"
+                        }
+                        return (activeIncremental?.effectiveTranscriptionModel ?? transcriptionService.effectiveTranscriptionModel)
+                            + (assisted ? "+parakeet" : "")
+                    }()
                     DictationTimingLog.append(
                         screenAnalysis: ScreenAnalysisPreference.load(from: .standard),
                         app: appContext.appName,
                         audioSeconds: recordedSeconds,
                         words: parsedTranscript.transcript.split(whereSeparator: { $0.isWhitespace }).count,
-                        transcriptionModel: transcribedLocally
-                            ? TranscriptionEngine.parakeetModelName
-                            : (usedDeepgramStream
-                                ? "\(activeDeepgramRealtime?.effectiveModel ?? transcriptionService.effectiveTranscriptionModel)+stream"
-                                : (activeIncremental?.effectiveTranscriptionModel ?? transcriptionService.effectiveTranscriptionModel)) + (assisted ? "+parakeet" : ""),
+                        transcriptionModel: loggedTranscriptionModel,
                         cleanupModel: DictationTimingLog.model(fromDebugPrompt: result.prompt),
                         transcription: timingStart.duration(to: timingTranscribed),
                         contextWait: timingContextStart.duration(to: timingContextEnd),
@@ -3213,12 +3397,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.lastContextLLMPrompt = appContext.contextPrompt ?? ""
                         let trimmedRawTranscript = parsedTranscript.transcript
                         let trimmedFinalTranscript = result.finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let processingStatus = Self.localFallbackStatus(
-                            Self.statusMessage(
-                                for: result.outcome,
-                                parsedTranscript: parsedTranscript
+                        let processingStatus = Self.cloudFallbackStatus(
+                            Self.localFallbackStatus(
+                                Self.statusMessage(
+                                    for: result.outcome,
+                                    parsedTranscript: parsedTranscript
+                                ),
+                                cloudFailure: cloudFailure
                             ),
-                            cloudFailure: transcriptResult.cloudFailure
+                            localFailure: localFailure
                         )
                         self.lastPostProcessingPrompt = result.prompt
                         self.lastRawTranscript = trimmedRawTranscript
@@ -3540,6 +3727,65 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
         incrementalTranscriber?.cancel()
         incrementalTranscriber = nil
+        cohereIncrementalTranscriber?.cancel()
+        cohereIncrementalTranscriber = nil
+        cohereDeepgramSidecar?.cancel()
+        cohereDeepgramSidecar = nil
+    }
+
+    /// Transcribe en el Mac con Cohere Transcribe 2 mientras hablas. Si Deepgram está
+    /// configurado y tienes vocabulario personalizado, corre en paralelo sin bloquear como
+    /// referencia de nombres propios (0 ms extra porque cierra antes que el último trozo local).
+    private func startCohereIncrementalTranscription() {
+        guard transcriptionEngine == .cohere else { return }
+        let transcriber = CohereIncrementalTranscriber(language: resolvedTranscriptionLanguage)
+        cohereIncrementalTranscriber = transcriber
+
+        var sidecar: DeepgramRealtimeService?
+        let trimmedBase = resolvedTranscriptionBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let host = URL(string: trimmedBase)?.host
+        let txKey = resolvedTranscriptionAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasVocab = !customVocabulary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if realtimeStreamingEnabled,
+           hasVocab,
+           TranscriptionService.isDeepgramHost(host),
+           !txKey.isEmpty {
+            let effectiveModel = TranscriptionService.effectiveModel(for: transcriptionModel, host: host)
+            let cooldownKey = TranscriptionService.cooldownKey(model: effectiveModel, host: host)
+            if !LLMCooldownManager.shared.isInCooldownSync(cooldownKey) {
+                let service = DeepgramRealtimeService(
+                    config: .init(
+                        baseURL: trimmedBase,
+                        apiKey: txKey,
+                        model: transcriptionModel,
+                        language: resolvedTranscriptionLanguage,
+                        vocabularyPrompt: VocabularyReplacements.transcriptionPrompt(fromVocabulary: customVocabulary)
+                    )
+                )
+                if (try? service.start()) != nil {
+                    cohereDeepgramSidecar = service
+                    sidecar = service
+                }
+            }
+        }
+
+        audioRecorder.onRecordedSamples = { [weak transcriber, weak sidecar] samples in
+            transcriber?.append(samples)
+            sidecar?.appendPCM16(samples)
+        }
+    }
+
+    private static func awaitWithTimeout(_ task: Task<String?, Never>, seconds: TimeInterval) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask { await task.value }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(0.01, seconds) * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
     }
 
     /// En la nube (sin streaming activo), transcribe por trozos mientras se habla para que al soltar solo quede el final.

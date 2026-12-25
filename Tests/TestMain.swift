@@ -28,6 +28,7 @@ struct FreeFlowTests {
         await TranscriptionServiceTests.run()
         await LiveSpeculativeCleanerTests.run()
         await LocalTranscriptionFallbackTests.run()
+        await LocalCohereTests.run()
         await APIConfigurationDraftTests.run()
         print("FreeFlowTests passed")
     }

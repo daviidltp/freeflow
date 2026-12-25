@@ -98,6 +98,8 @@ class TranscriptionService {
         let trimmedModel = transcriptionModel.trimmingCharacters(in: .whitespacesAndNewlines)
         if engine == .parakeet {
             self.transcriptionModel = TranscriptionEngine.parakeetModelName
+        } else if engine == .cohere {
+            self.transcriptionModel = TranscriptionEngine.cohereModelName
         } else {
             self.transcriptionModel = trimmedModel.isEmpty ? "whisper-large-v3" : trimmedModel
         }
@@ -317,6 +319,9 @@ class TranscriptionService {
         // En local no hay red que se cuelgue; la primera vez puede tardar en cargar el modelo.
         if engine == .parakeet {
             return try await LocalParakeetEngine.shared.transcribe(fileURL: fileURL)
+        }
+        if engine == .cohere {
+            return try await LocalCohereEngine.shared.transcribe(fileURL: fileURL, language: language)
         }
         let payload = try AudioUploadCompressor.preparePayload(
             fileURL: fileURL,
