@@ -1,7 +1,6 @@
 import Foundation
 
-/// Aplica el vocabulario personalizado a las transcripciones locales de Cohere en 3 capas
-/// con cero falsos positivos:
+/// Aplica el vocabulario personalizado a las transcripciones locales de Cohere en 3 capas:
 /// 1. Uniones y mayúsculas exactas ("super whisper" -> "Superwhisper", "t3 code" -> "T3 Code").
 /// 2. Cruce fonético con la referencia en directo de Deepgram (si está disponible): corrige
 ///    nombres ambiguos o difíciles ("Claudio" -> "Claude", "noción" -> "Notion",
@@ -131,45 +130,57 @@ enum VocabularyMatcher {
                 guard matchesCloud else { continue }
 
                 let cloudEnd = j + termKeys.count
-                let overlapping = ops.filter { op in
-                    let (_, _, b1, b2) = bounds(of: op)
-                    return b1 < cloudEnd && b2 > j
+                // Tramo de cada texto que se puede tocar: las palabras distintas y, de las
+                // iguales, solo las que forman parte del término. Las vecinas que ambos
+                // motores oyeron igual ("Claudia que" / "Claude que") quedan fuera.
+                var hasDifference = false
+                var localLo = Int.max, localHi = 0, cloudLo = j, cloudHi = cloudEnd
+                for op in ops {
+                    let (a1, a2, b1, b2) = bounds(of: op)
+                    guard b1 < cloudEnd, b2 > j else { continue }
+                    switch op {
+                    case .diff:
+                        hasDifference = true
+                        cloudLo = min(cloudLo, b1)
+                        cloudHi = max(cloudHi, b2)
+                        guard a2 > a1 else { continue }
+                        localLo = min(localLo, a1)
+                        localHi = max(localHi, a2)
+                    case .equal:
+                        localLo = min(localLo, a1 + max(j, b1) - b1)
+                        localHi = max(localHi, a1 + min(cloudEnd, b2) - b1)
+                    }
                 }
-                guard overlapping.contains(where: { if case .diff = $0 { return true }; return false }) else {
-                    continue
-                }
-                let lo = overlapping.map { bounds(of: $0).0 }.min() ?? 0
-                let hi = overlapping.map { bounds(of: $0).1 }.max() ?? 0
-                guard hi > lo else { continue }
+                guard hasDifference, localLo < localHi else { continue }
 
-                var best: (score: Double, start: Int, end: Int, slice: String)?
-                let searchStart = max(0, lo - 1)
-                let searchEnd = min(localTokens.count, hi)
-                if searchStart < searchEnd {
-                    for a in searchStart..<searchEnd {
-                        let maxB = min(localTokens.count, min(hi + 1, a + termKeys.count + 2))
-                        guard a < maxB else { continue }
-                        for b in (a + 1)...maxB {
-                            let span = localTokens[a].range.lowerBound..<localTokens[b - 1].range.upperBound
-                            let slice = String(local[span])
-                            if b - a > 1 && containsBoundaryPunctuation(slice) && !containsBoundaryPunctuation(term) {
-                                continue
-                            }
-                            let score = phoneticSimilarity(slice, term)
-                            if let current = best {
-                                if score > current.score + 1e-9 {
-                                    best = (score, a, b, slice)
+                // Empareja el trozo local con el de la nube que mejor suena igual. El de la nube
+                // puede incluir vecinas que Cohere pegó al nombre ("Vanadrive" -> "van a Drive").
+                var best: (score: Double, local: Range<Int>, cloud: Range<Int>)?
+                for start in localLo..<localHi {
+                    for end in (start + 1)...min(localHi, start + termKeys.count + 2) {
+                        let slice = String(local[span(of: localTokens, start..<end)])
+                        if end - start > 1, containsBoundaryPunctuation(slice) { continue }
+                        for cloudStart in max(cloudLo, j - 2)...j {
+                            for cloudStop in cloudEnd...min(cloudHi, cloudEnd + 2) {
+                                let heard = String(cloudReference[span(of: cloudTokens, cloudStart..<cloudStop)])
+                                if containsBoundaryPunctuation(heard) { continue }
+                                let score = phoneticSimilarity(slice, heard)
+                                if score > (best?.score ?? 0) + 1e-9 {
+                                    best = (score, start..<end, cloudStart..<cloudStop)
                                 }
-                            } else {
-                                best = (score, a, b, slice)
                             }
                         }
                     }
                 }
 
-                if let best, best.score >= crossReferenceMinSimilarity, best.slice != term {
-                    let span = localTokens[best.start].range.lowerBound..<localTokens[best.end - 1].range.upperBound
-                    edits.append(Edit(range: span, replacement: term))
+                guard let best, best.score >= crossReferenceMinSimilarity else { continue }
+                let localSpan = span(of: localTokens, best.local)
+                let words = cloudTokens[best.cloud.lowerBound..<j].map { $0.raw.lowercased() }
+                    + [term]
+                    + cloudTokens[cloudEnd..<best.cloud.upperBound].map { $0.raw.lowercased() }
+                let replacement = words.joined(separator: " ")
+                if local[localSpan] != replacement {
+                    edits.append(Edit(range: localSpan, replacement: replacement))
                 }
             }
         }
@@ -357,6 +368,10 @@ enum VocabularyMatcher {
             guard !key.isEmpty else { return nil }
             return Token(range: range, raw: raw, key: key)
         }
+    }
+
+    private static func span(of tokens: [Token], _ range: Range<Int>) -> Range<String.Index> {
+        tokens[range.lowerBound].range.lowerBound..<tokens[range.upperBound - 1].range.upperBound
     }
 
     private static func containsBoundaryPunctuation(_ text: String) -> Bool {

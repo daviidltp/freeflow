@@ -1,4 +1,7 @@
 import Foundation
+import os.log
+
+private let cleanupLog = OSLog(subsystem: "com.zachlatta.freeflow", category: "PostProcessing")
 
 enum PostProcessingError: LocalizedError {
     case requestFailed(Int, String)
@@ -329,6 +332,8 @@ Behavior:
                 )
             } catch let error as PostProcessingError {
                 lastError = error
+                // Solo el modelo y el tipo de fallo: el mensaje no lleva texto dictado.
+                os_log(.error, log: cleanupLog, "cleanup model %{public}@ failed: %{public}@", model, error.localizedDescription)
                 let shouldFallback: Bool
                 switch error {
                 case .rateLimited:

@@ -139,6 +139,25 @@ enum LocalCohereTests {
             "Todo lo delego a Claude, de hecho, usando T3 Code y T3 Code en Notion."
         )
 
+        // Corregir un nombre no se come las palabras de al lado.
+        TestSupport.expectEqual(
+            VocabularyMatcher.apply(
+                to: "Abre el archivo de Bootkey y dile a Claudia que lo revise en T3 Code.",
+                cloudReference: "Abre el archivo de Budky y dile a Claude que lo revise en T3 Code.",
+                vocabulary: vocab
+            ),
+            "Abre el archivo de Budky y dile a Claude que lo revise en T3 Code."
+        )
+        // Si Cohere pega al nombre las palabras vecinas, se recuperan separadas.
+        TestSupport.expectEqual(
+            VocabularyMatcher.apply(
+                to: "Las que son con mis amigos Vanadrive. Y las capturas las borras.",
+                cloudReference: "Las que son con mis amigos Van a Drive. Y las capturas las borras.",
+                vocabulary: vocab
+            ),
+            "Las que son con mis amigos van a Drive. Y las capturas las borras."
+        )
+
         // Sin confirmación de Deepgram, "noción" en español normal NO se toca.
         TestSupport.expectEqual(
             VocabularyMatcher.apply(
