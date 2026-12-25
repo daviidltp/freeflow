@@ -51,7 +51,7 @@ final class LocalCohereEngine: ObservableObject, @unchecked Sendable {
     private var input: FileHandle?
     private var buffer = Data()
     private var nextID = 1
-    private var pending: [Int: CheckedContinuation<String, Error>] = [:]
+    private var pending: [Int: CheckedContinuation<[TimedWord], Error>] = [:]
     private var readyWaiters: [CheckedContinuation<Void, Error>] = []
 
     private var helperURL: URL {
@@ -111,14 +111,14 @@ final class LocalCohereEngine: ObservableObject, @unchecked Sendable {
         }
     }
 
-    func transcribe(samples: [Int16], language: String?) async throws -> String {
-        guard samples.count >= 4_000 else { return "" } // < 0,25 s
+    func transcribe(samples: [Int16], language: String?) async throws -> [TimedWord] {
+        guard samples.count >= 4_000 else { return [] } // < 0,25 s
         try await waitUntilReady()
         let pcmBase64 = samples.withUnsafeBufferPointer { buffer -> String in
             guard let base = buffer.baseAddress else { return "" }
             return Data(bytes: base, count: samples.count * MemoryLayout<Int16>.size).base64EncodedString()
         }
-        guard !pcmBase64.isEmpty else { return "" }
+        guard !pcmBase64.isEmpty else { return [] }
         let normalizedLanguage = Self.normalizedLanguageCode(language)
 
         let token = CancellationToken()
@@ -145,7 +145,7 @@ final class LocalCohereEngine: ObservableObject, @unchecked Sendable {
         input?.write(data)
     }
 
-    private func send(_ pcmBase64: String, language normalizedLanguage: String?, token: CancellationToken) async throws -> String {
+    private func send(_ pcmBase64: String, language normalizedLanguage: String?, token: CancellationToken) async throws -> [TimedWord] {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 guard !token.isCancelled else {
@@ -325,8 +325,12 @@ final class LocalCohereEngine: ObservableObject, @unchecked Sendable {
             return
         }
         guard let id = object["id"] as? Int, let continuation = pending.removeValue(forKey: id) else { return }
-        if let text = object["text"] as? String {
-            continuation.resume(returning: text.trimmingCharacters(in: .whitespacesAndNewlines))
+        if let words = object["words"] as? [[Any]] {
+            continuation.resume(returning: words.compactMap { word in
+                guard word.count == 3, let text = word[0] as? String,
+                      let start = word[1] as? Double, let end = word[2] as? Double else { return nil }
+                return TimedWord(text: text, start: start / 1_000, end: end / 1_000)
+            })
         } else {
             let message = object["error"] as? String ?? "error desconocido"
             continuation.resume(throwing: LocalCohereError.transcriptionFailed(message))
@@ -342,60 +346,6 @@ final class LocalCohereEngine: ObservableObject, @unchecked Sendable {
     private func setState(_ newState: Status) {
         state = newState
         DispatchQueue.main.async { self.status = newState }
-    }
-}
-
-/// Une dos trozos transcritos que comparten unos segundos de audio. Busca las palabras que
-/// aparecen en ambos y empalma por el medio: así se descartan el final del primero y el
-/// principio del segundo, que es donde el modelo inventa puntos y mayúsculas.
-enum CohereChunkJoiner {
-    static let minimumMatchingWords = 2
-    static let maximumUnmatchedWords = 6
-
-    /// `nil` si no hay coincidencia fiable; quien llama debe transcribir el trozo sin solape.
-    static func join(_ previous: String, _ next: String, overlapSeconds: Double) -> String? {
-        let previousWords = previous.split(whereSeparator: \.isWhitespace).map(String.init)
-        let nextWords = next.split(whereSeparator: \.isWhitespace).map(String.init)
-        // Al hablar muy deprisa se dicen unas 4,5 palabras por segundo.
-        let reach = Int(overlapSeconds * 4.5) + 8
-        let tail = previousWords.suffix(reach).map(key)
-        let head = nextWords.prefix(reach + maximumUnmatchedWords).map(key)
-        guard !tail.isEmpty, !head.isEmpty else { return nil }
-
-        // Lo repetido debería acabar justo en el corte y empezar con el trozo nuevo. Cada palabra
-        // que sobra resta, para que una repetición al hablar («la que tenía, o sea, la que tengo»)
-        // no gane por ser más larga y se coma lo de en medio.
-        var best = (score: -Double.infinity, length: 0, tailStart: 0, headStart: 0)
-        var lengths = [Int](repeating: 0, count: head.count + 1)
-        for tailIndex in tail.indices {
-            var diagonal = 0
-            for headIndex in head.indices {
-                let above = lengths[headIndex + 1]
-                let isMatch = !tail[tailIndex].isEmpty && tail[tailIndex] == head[headIndex]
-                lengths[headIndex + 1] = isMatch ? diagonal + 1 : 0
-                diagonal = above
-                let length = lengths[headIndex + 1]
-                let headStart = headIndex - length + 1
-                let unmatchedTail = tail.count - 1 - tailIndex
-                guard length >= minimumMatchingWords, headStart <= maximumUnmatchedWords,
-                      unmatchedTail <= maximumUnmatchedWords else { continue }
-                let score = Double(length) - 0.5 * Double(headStart + unmatchedTail)
-                if score >= best.score {
-                    best = (score, length, tailIndex - length + 1, headStart)
-                }
-            }
-        }
-        guard best.length > 0 else { return nil }
-
-        let middle = best.length / 2
-        let kept = previousWords.count - tail.count + best.tailStart + middle
-        return (previousWords.prefix(kept) + nextWords.dropFirst(best.headStart + middle))
-            .joined(separator: " ")
-    }
-
-    private static func key(_ word: String) -> String {
-        word.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es"))
-            .filter { $0.isLetter || $0.isNumber }
     }
 }
 

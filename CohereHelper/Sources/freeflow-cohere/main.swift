@@ -6,7 +6,8 @@ import Foundation
 // Protocolo por líneas JSON, el mismo que freeflow-parakeet:
 // - Al arrancar escribe {"event":"loading"} y, con el modelo listo, {"event":"ready"}.
 // - Entrada: {"id": 1, "pcm": "<PCM16 mono de 16 kHz en base64>", "language": "es"}.
-//   Salida: {"id": 1, "text": "..."} o {"id": 1, "error": "..."}. El audio no toca el disco.
+//   Salida: {"id": 1, "words": [["Hola,", 120, 480], ...]}, cada palabra con su inicio y su fin
+//   en milisegundos, o {"id": 1, "error": "..."}. El audio no toca el disco.
 // - {"cancel": 1} corta esa petición, esté en cola o a medias; no se responde.
 // - {"id": 2, "warm": true} transcribe un segundo de silencio para despertar la GPU.
 // - Si no puede cargar el modelo escribe {"event":"error","message":"..."} y sale con código 1.
@@ -58,11 +59,11 @@ final class Engine {
 
     /// `language` nil deja que el modelo elija el idioma. Un texto cortado (el modelo se ha
     /// quedado en bucle) es un error, para que la app use el motor de reserva.
-    func transcribe(_ samples: [Float], language: String?) throws -> String {
+    func transcribe(_ samples: [Float], language: String?) throws -> [[Any]] {
         var params = transcribe_run_params()
         transcribe_run_params_init(&params)
         params.transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN
-        params.timestamps = TRANSCRIBE_TIMESTAMPS_NONE
+        params.timestamps = TRANSCRIBE_TIMESTAMPS_WORD
         func run(_ code: UnsafePointer<CChar>?) -> transcribe_status {
             params.language = code
             return samples.withUnsafeBufferPointer {
@@ -73,7 +74,12 @@ final class Engine {
         guard status == TRANSCRIBE_OK else {
             throw HelperError(message: "estado \(status.rawValue)")
         }
-        return String(cString: transcribe_full_text(session))
+        return (0..<transcribe_n_words(session)).compactMap { index in
+            var word = transcribe_word()
+            transcribe_word_init(&word)
+            guard transcribe_get_word(session, index, &word) == TRANSCRIBE_OK, let text = word.text else { return nil }
+            return [String(cString: text).trimmingCharacters(in: .whitespaces), word.t0_ms, word.t1_ms]
+        }
     }
 }
 
@@ -138,7 +144,7 @@ func serve(_ engine: Engine) {
         defer { malloc_zone_pressure_relief(nil, 0) }
         if request.warm == true {
             _ = try? engine.transcribe([Float](repeating: 0, count: 16_000), language: "es")
-            emit(["id": id, "text": ""])
+            emit(["id": id, "words": []])
             continue
         }
         guard let pcm = request.pcm, let audio = samples(fromBase64: pcm) else {
@@ -146,14 +152,14 @@ func serve(_ engine: Engine) {
             continue
         }
         guard audio.count >= 1_600 else {
-            emit(["id": id, "text": ""])
+            emit(["id": id, "words": []])
             continue
         }
         let language = request.language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let isAutomatic = language.isEmpty || language == "auto" || language == "multi"
         do {
-            let text = try engine.transcribe(audio, language: isAutomatic ? nil : language)
-            emit(["id": id, "text": text])
+            let words = try engine.transcribe(audio, language: isAutomatic ? nil : language)
+            emit(["id": id, "words": words])
         } catch let error as HelperError {
             if !inbox.shouldAbort { emit(["id": id, "error": error.message]) }
         } catch {

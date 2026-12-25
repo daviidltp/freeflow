@@ -50,7 +50,7 @@ enum LocalCohereTests {
         testCleanupRouter()
         testTextFinisher()
         testLanguageNormalization()
-        testChunkJoiner()
+        testTimedJoin()
         await testLiveTranscriber()
         await testLocalEngineCloudFallback()
     }
@@ -180,41 +180,32 @@ enum LocalCohereTests {
         TestSupport.expectEqual(LocalCohereEngine.normalizedLanguageCode(nil), nil)
     }
 
-    private static func testChunkJoiner() {
-        // Empalma por las palabras repetidas y descarta el punto y la mayúscula inventados en el corte.
+    /// Palabras de medio segundo seguidas, a partir de `start`.
+    private static func words(_ text: String, from start: Double = 0) -> [TimedWord] {
+        text.split(separator: " ").enumerated().map { index, word in
+            let begin = start + Double(index) / 2
+            return TimedWord(text: String(word), start: begin, end: begin + 0.4)
+        }
+    }
+
+    private static func testTimedJoin() {
+        func join(_ before: [TimedWord], _ after: [TimedWord], at cut: Double) -> String {
+            CohereLiveTranscriber.join(before, after, at: cut).map(\.text).joined(separator: " ")
+        }
+        // Lo repetido se descarta por el instante en que suena.
         TestSupport.expectEqual(
-            CohereChunkJoiner.join(
-                "Mira si el sistema está cambiando las respuestas, ¿vale? O...",
-                "las respuestas, ¿vale? O si está haciendo que conteste peor.",
-                overlapSeconds: 3
-            ),
-            "Mira si el sistema está cambiando las respuestas, ¿vale? O si está haciendo que conteste peor."
-        )
-        TestSupport.expectEqual(
-            CohereChunkJoiner.join("No sé por qué lo hace.", "se por qué lo hace así siempre.", overlapSeconds: 3),
-            "No sé por qué lo hace así siempre."
-        )
-        // Una frase repetida lejos del corte no se confunde con el solape.
-        TestSupport.expectEqual(
-            CohereChunkJoiner.join(
-                "O sea, primero abre la lista. O sea, luego mira la fecha.",
-                "luego mira la fecha y borra la lista. O sea, todo.",
-                overlapSeconds: 3
-            ),
-            "O sea, primero abre la lista. O sea, luego mira la fecha y borra la lista. O sea, todo."
+            join(words("Mira la lista."), words("la lista. Y luego", from: 0.5), at: 1.5), "Mira la lista. Y luego"
         )
         // Quien se corrige repitiendo palabras no pierde lo de en medio.
         TestSupport.expectEqual(
-            CohereChunkJoiner.join(
-                "Compara la lista de ayer con la que tenemos",
-                "que tenemos, o sea, con la que acabamos de hacer.",
-                overlapSeconds: 2
-            ),
-            "Compara la lista de ayer con la que tenemos, o sea, con la que acabamos de hacer."
+            join(words("con la que tenemos"), words("que tenemos, o sea, con la que hacemos", from: 1), at: 2),
+            "con la que tenemos o sea, con la que hacemos"
         )
-        // Sin coincidencia fiable no une: una sola palabra común no basta.
-        TestSupport.expectEqual(CohereChunkJoiner.join("Hola a todos.", "Mañana voy a casa.", overlapSeconds: 3), nil)
-        TestSupport.expectEqual(CohereChunkJoiner.join("Hola.", "", overlapSeconds: 3), nil)
+        // Una palabra justo en el corte no sale dos veces.
+        TestSupport.expectEqual(
+            join(words("Hola a todos."), [TimedWord(text: "todos", start: 1.1, end: 2.0)] + words("los", from: 2.1), at: 1.5),
+            "Hola a todos. los"
+        )
     }
 
     private static func testLiveTranscriber() async {
@@ -222,7 +213,7 @@ enum LocalCohereTests {
         let ready = SampleCounts()
         let paused = CohereLiveTranscriber(language: "es") { samples, _ in
             ready.append(samples.count)
-            return "Hola, ¿qué tal?"
+            return words("Hola, ¿qué tal?")
         }
         await dictate(speech(2.0) + silence(0.5), to: paused)
         let callsBeforeRelease = ready.values.count
@@ -234,46 +225,28 @@ enum LocalCohereTests {
         let live = SampleCounts()
         let interrupted = CohereLiveTranscriber(language: "es") { samples, _ in
             live.append(samples.count)
-            return "Todo"
+            return words("Todo")
         }
         await dictate(speech(1.5), to: interrupted)
         _ = try? await interrupted.finish()
         TestSupport.expectEqual(live.values.last, Int(1.5 * Double(rate)))
 
-        // Con un borrador hecho, al soltar solo se transcribe lo nuevo y unos segundos repetidos.
-        let endings = SampleCounts()
-        let extended = CohereLiveTranscriber(language: "es") { samples, _ in
-            endings.append(samples.count)
-            return endings.values.count == 1 ? "Mira la lista por favor" : "lista por favor y me avisas"
-        }
-        await dictate(speech(6.0) + silence(0.2), to: extended)
-        await dictate(speech(1.0), to: extended)
-        let text0 = try? await extended.finish()
-        TestSupport.expectEqual(text0, "Mira la lista por favor y me avisas")
-        TestSupport.expect((endings.values.last ?? .max) <= 4 * rate, "releasing must not redo the whole window")
-
-        // Dure lo que dure, al soltar nunca queda más que la última ventana.
+        // Hablando sin parar, cada petición sigue siendo corta y no se pierde ni se repite nada.
         let long = SampleCounts()
         let endless = CohereLiveTranscriber(language: "es") { samples, _ in
             long.append(samples.count)
-            return ""
+            return words(Array(repeating: "ya", count: samples.count * 2 / rate).joined(separator: " "))
         }
-        await dictate(speech(70), to: endless)
-        _ = try? await endless.finish()
-        TestSupport.expect(long.values.allSatisfy { $0 <= 19 * rate }, "every request stays short")
-
-        // Una pausa clara cierra la ventana; la siguiente repite unos segundos y se empalma.
-        let overlapping = CohereLiveTranscriber(language: "es") { samples, _ in
-            samples.count >= 8 * rate ? "Mira la lista, por favor. Y..." : "por favor. Y luego me avisas."
-        }
-        await dictate(speech(9.0) + silence(0.8) + speech(2.0) + silence(0.4), to: overlapping)
-        let text2 = try? await overlapping.finish()
-        TestSupport.expectEqual(text2, "Mira la lista, por favor. Y luego me avisas.")
+        await dictate(speech(60), to: endless)
+        let text2 = try? await endless.finish()
+        TestSupport.expect(long.values.allSatisfy { $0 <= 20 * rate }, "every request stays short")
+        let count = text2?.split(separator: " ").count ?? 0
+        TestSupport.expect((114...126).contains(count), "expected about 120 words, got \(count)")
 
         // Un borrador lento y ya inútil se corta al soltar: no hay que esperarlo.
         let slow = CohereLiveTranscriber(language: "es") { samples, _ in
             if samples.count < 3 * rate { try await Task.sleep(nanoseconds: 5_000_000_000) }
-            return "Entero"
+            return words("Entero")
         }
         await dictate(speech(2.0) + silence(0.3) + speech(2.0), to: slow)
         let start = ContinuousClock.now
@@ -295,7 +268,7 @@ enum LocalCohereTests {
         let quiet = SampleCounts()
         let nothing = CohereLiveTranscriber(language: "es") { samples, _ in
             quiet.append(samples.count)
-            return "Gracias."
+            return words("Gracias.")
         }
         await dictate(silence(2.0), to: nothing)
         let text4 = try? await nothing.finish()
