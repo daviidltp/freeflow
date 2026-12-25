@@ -45,6 +45,7 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/IncrementalTranscription.swift \
 	Sources/CohereLiveTranscriber.swift \
 	Sources/LocalCohereEngine.swift \
+	Sources/LocalTextFinisher.swift \
 	Sources/LocalTranscriptCleaner.swift \
 	Sources/LocalParakeetEngine.swift \
 	Sources/VocabularyMatcher.swift \

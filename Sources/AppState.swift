@@ -680,7 +680,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var liveSessionContextBridge: LiveSessionContextBridge?
     private var incrementalTranscriber: IncrementalTranscriber?
     private var cohereIncrementalTranscriber: CohereLiveTranscriber?
-    private var cohereDeepgramSidecar: DeepgramRealtimeService?
     private var automaticTerminationDisabled = false
     private var activeAudioInterruption: ActiveAudioInterruption?
     private var pendingOverlayDismissToken: UUID?
@@ -1374,7 +1373,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         local: {
                             let text = try await LocalCohereEngine.shared.transcribe(fileURL: audioURL, language: lang)
                             let cleaned = LocalTranscriptCleaner.clean(text)
-                            return VocabularyMatcher.apply(to: cleaned, cloudReference: nil, vocabulary: capturedCustomVocabulary)
+                            return VocabularyMatcher.apply(to: cleaned, vocabulary: capturedCustomVocabulary)
                         },
                         cloud: {
                             try await cloudService!.transcribe(fileURL: audioURL)
@@ -2975,8 +2974,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             self.incrementalTranscriber = nil
             let activeCohereIncremental = self.cohereIncrementalTranscriber
             self.cohereIncrementalTranscriber = nil
-            let activeCohereSidecar = self.cohereDeepgramSidecar
-            self.cohereDeepgramSidecar = nil
             let activeDeepgramRealtime = self.deepgramRealtimeService
             self.deepgramRealtimeService = nil
             let activeLiveCleaner = self.liveSpeculativeCleaner
@@ -2990,7 +2987,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             guard let fileURL else {
                 activeIncremental?.cancel()
                 activeCohereIncremental?.cancel()
-                activeCohereSidecar?.cancel()
                 activeDeepgramRealtime?.cancel()
                 if let activeContextBridge { Task { await activeContextBridge.cancel() } }
                 if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
@@ -3007,7 +3003,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             guard self.isTranscribing else {
                 activeIncremental?.cancel()
                 activeCohereIncremental?.cancel()
-                activeCohereSidecar?.cancel()
                 activeDeepgramRealtime?.cancel()
                 if let activeContextBridge { Task { await activeContextBridge.cancel() } }
                 if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
@@ -3046,7 +3041,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
                 activeIncremental?.cancel()
                 activeCohereIncremental?.cancel()
-                activeCohereSidecar?.cancel()
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
                 self.refreshAvailableMicrophonesIfNeeded()
@@ -3060,7 +3054,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
                     activeIncremental?.cancel()
                     activeCohereIncremental?.cancel()
-                    activeCohereSidecar?.cancel()
                 }
                 do {
                     let transcriptionService = try self.makeTranscriptionService()
@@ -3099,22 +3092,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     }
                     var usedDeepgramStream = false
                     var usedCohereLocal = false
-                    var usedCohereSidecar = false
                     let rawTranscript: String
                     let cloudFailure: String?
                     let localFailure: String?
 
                     if self.transcriptionEngine == .cohere {
-                        // Cierra el sidecar de Deepgram en paralelo para que llegue antes que Cohere (0 ms extra).
-                        let sidecarTask: Task<String?, Never>? = activeCohereSidecar.map { sidecar in
-                            Task<String?, Never> {
-                                try? await sidecar.finalizeAndAwaitTranscript(timeoutSeconds: 2.0)
-                            }
-                        }
                         let cloudFallback = self.makeCloudFallbackTranscriptionService()
                         let resolvedLang = self.resolvedTranscriptionLanguage
                         let cohereResult = try await LocalEngineCloudFallback.transcribe(
-                            cloudAvailable: cloudFallback != nil || sidecarTask != nil,
+                            cloudAvailable: cloudFallback != nil,
                             local: {
                                 if let activeCohereIncremental {
                                     return try await activeCohereIncremental.finish()
@@ -3125,12 +3111,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                                 )
                             },
                             cloud: {
-                                if let sidecarTask,
-                                   let sidecarText = await sidecarTask.value,
-                                   !sidecarText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    usedDeepgramStream = true
-                                    return sidecarText
-                                }
                                 guard let cloudFallback else {
                                     throw LocalCohereError.notRunning
                                 }
@@ -3141,23 +3121,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         localFailure = cohereResult.localFailure
                         if cohereResult.localFailure == nil {
                             usedCohereLocal = true
-                            // Espera como máximo 150 ms al sidecar para corregir nombres propios sin añadir latencia.
-                            let sidecarRef: String?
-                            if let sidecarTask {
-                                sidecarRef = await Self.awaitWithTimeout(sidecarTask, seconds: 0.15)
-                                if sidecarRef == nil {
-                                    sidecarTask.cancel()
-                                    activeCohereSidecar?.cancel()
-                                } else {
-                                    usedCohereSidecar = true
-                                }
-                            } else {
-                                sidecarRef = nil
-                            }
                             let cleanedLocal = LocalTranscriptCleaner.clean(cohereResult.text)
                             rawTranscript = VocabularyMatcher.apply(
                                 to: cleanedLocal,
-                                cloudReference: sidecarRef,
                                 vocabulary: self.customVocabulary
                             )
                         } else {
@@ -3227,6 +3193,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         return true
                     }()
 
+                    let writingStyle = WritingStyleStore.shared.style(for: WritingStyleStore.shared.group(
+                        appName: appContext.appName,
+                        bundleIdentifier: appContext.bundleIdentifier,
+                        windowTitle: appContext.windowTitle
+                    ))
                     let canBypassLLMForCohere: Bool = {
                         guard usedCohereLocal,
                               !self.preserveExactWording,
@@ -3235,20 +3206,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
                               self.findMatchingMacro(for: trimmedParsedTranscript) == nil else {
                             return false
                         }
-                        let styleInstruction = WritingStyleStore.shared.instruction(
-                            appName: appContext.appName,
-                            bundleIdentifier: appContext.bundleIdentifier,
-                            windowTitle: appContext.windowTitle
-                        )
                         return CohereCleanupRouter.canBypassLLM(
-                            cleanedTranscript: trimmedParsedTranscript,
-                            recordedSeconds: recordedSeconds,
                             outputLanguage: self.outputLanguage,
-                            styleInstruction: styleInstruction,
                             customSystemPrompt: self.customSystemPrompt,
-                            appName: appContext.appName,
-                            bundleIdentifier: appContext.bundleIdentifier,
-                            windowTitle: appContext.windowTitle
+                            style: writingStyle,
+                            customStyleInstruction: WritingStyleStore.shared.customInstruction(for: writingStyle)
                         )
                     }()
 
@@ -3256,7 +3218,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         assistCleanup.cancel()
                         assisted = false
                         result = (
-                            VocabularyReplacements.applyStored(trimmedParsedTranscript),
+                            LocalTextFinisher.finish(
+                                VocabularyReplacements.applyStored(trimmedParsedTranscript),
+                                style: writingStyle,
+                                vocabulary: VocabularyMatcher.parseTerms(from: self.customVocabulary)
+                            ),
                             .postProcessingSucceeded,
                             "Model: local-clean\n\n[LocalClean]\nCohere Transcribe 2 local transcript cleaned on-device without LLM call."
                         )
@@ -3361,13 +3327,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         if usedCohereLocal {
                             return TranscriptionEngine.cohereModelName
                                 + (activeCohereIncremental != nil ? "+inc" : "")
-                                + (usedCohereSidecar ? "+dic" : "")
                         }
                         if transcribedLocally {
                             return TranscriptionEngine.parakeetModelName
                         }
                         if usedDeepgramStream {
-                            return "\(activeDeepgramRealtime?.effectiveModel ?? activeCohereSidecar?.effectiveModel ?? transcriptionService.effectiveTranscriptionModel)+stream"
+                            return "\(activeDeepgramRealtime?.effectiveModel ?? transcriptionService.effectiveTranscriptionModel)+stream"
                         }
                         return (activeIncremental?.effectiveTranscriptionModel ?? transcriptionService.effectiveTranscriptionModel)
                             + (assisted ? "+parakeet" : "")
@@ -3729,62 +3694,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
         incrementalTranscriber = nil
         cohereIncrementalTranscriber?.cancel()
         cohereIncrementalTranscriber = nil
-        cohereDeepgramSidecar?.cancel()
-        cohereDeepgramSidecar = nil
     }
 
-    /// Transcribe en el Mac con Cohere Transcribe 2 mientras hablas. Si Deepgram está
-    /// configurado y tienes vocabulario personalizado, corre en paralelo sin bloquear como
-    /// referencia de nombres propios (0 ms extra porque cierra antes que el último trozo local).
+    /// Transcribe en el Mac con Cohere Transcribe 2 mientras hablas, sin red ni cuota.
     private func startCohereIncrementalTranscription() {
         guard transcriptionEngine == .cohere else { return }
         let transcriber = CohereLiveTranscriber(language: resolvedTranscriptionLanguage)
         cohereIncrementalTranscriber = transcriber
-
-        var sidecar: DeepgramRealtimeService?
-        let trimmedBase = resolvedTranscriptionBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let host = URL(string: trimmedBase)?.host
-        let txKey = resolvedTranscriptionAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasVocab = !customVocabulary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if realtimeStreamingEnabled,
-           hasVocab,
-           TranscriptionService.isDeepgramHost(host),
-           !txKey.isEmpty {
-            let effectiveModel = TranscriptionService.effectiveModel(for: transcriptionModel, host: host)
-            let cooldownKey = TranscriptionService.cooldownKey(model: effectiveModel, host: host)
-            if !LLMCooldownManager.shared.isInCooldownSync(cooldownKey) {
-                let service = DeepgramRealtimeService(
-                    config: .init(
-                        baseURL: trimmedBase,
-                        apiKey: txKey,
-                        model: transcriptionModel,
-                        language: resolvedTranscriptionLanguage,
-                        vocabularyPrompt: VocabularyReplacements.transcriptionPrompt(fromVocabulary: customVocabulary)
-                    )
-                )
-                if (try? service.start()) != nil {
-                    cohereDeepgramSidecar = service
-                    sidecar = service
-                }
-            }
-        }
-
-        audioRecorder.onRecordedSamples = { [weak transcriber, weak sidecar] samples in
+        audioRecorder.onRecordedSamples = { [weak transcriber] samples in
             transcriber?.append(samples)
-            sidecar?.appendPCM16(samples)
-        }
-    }
-
-    private static func awaitWithTimeout(_ task: Task<String?, Never>, seconds: TimeInterval) async -> String? {
-        await withTaskGroup(of: String?.self) { group in
-            group.addTask { await task.value }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(max(0.01, seconds) * 1_000_000_000))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
         }
     }
 

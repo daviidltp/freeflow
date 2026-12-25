@@ -48,6 +48,7 @@ enum LocalCohereTests {
         testLocalTranscriptCleaner()
         testVocabularyMatcher()
         testCleanupRouter()
+        testTextFinisher()
         testLanguageNormalization()
         testChunkJoiner()
         await testLiveTranscriber()
@@ -105,60 +106,28 @@ enum LocalCohereTests {
         Superwhisper
         """
 
-        // Capa 1: uniones y mayúsculas exactas sin nube.
+        // Capa 1: uniones y mayúsculas exactas.
         TestSupport.expectEqual(
             VocabularyMatcher.apply(
                 to: "Compara Super Whisper con free flow y t3 code.",
-                cloudReference: nil,
                 vocabulary: vocab
             ),
             "Compara Superwhisper con FreeFlow y T3 Code."
         )
 
-        // Capa 2: cruce con Deepgram corrige nombres ambiguos y multi-palabra sin cruzar comas.
-        TestSupport.expectEqual(
-            VocabularyMatcher.apply(
-                to: "Todo lo delego a Claudio, de hecho, usando Totelescode y Teters Code en noción.",
-                cloudReference: "Todo lo delego a Claude, de hecho, usando T3 Code y T3 Code en Notion.",
-                vocabulary: vocab
-            ),
-            "Todo lo delego a Claude, de hecho, usando T3 Code y T3 Code en Notion."
-        )
-
-        // Corregir un nombre no se come las palabras de al lado.
-        TestSupport.expectEqual(
-            VocabularyMatcher.apply(
-                to: "Abre el archivo de Bootkey y dile a Claudia que lo revise en T3 Code.",
-                cloudReference: "Abre el archivo de Budky y dile a Claude que lo revise en T3 Code.",
-                vocabulary: vocab
-            ),
-            "Abre el archivo de Budky y dile a Claude que lo revise en T3 Code."
-        )
-        // Si Cohere pega al nombre las palabras vecinas, se recuperan separadas.
-        TestSupport.expectEqual(
-            VocabularyMatcher.apply(
-                to: "Las que son con mis amigos Vanadrive. Y las capturas las borras.",
-                cloudReference: "Las que son con mis amigos Van a Drive. Y las capturas las borras.",
-                vocabulary: vocab
-            ),
-            "Las que son con mis amigos van a Drive. Y las capturas las borras."
-        )
-
-        // Sin confirmación de Deepgram, "noción" en español normal NO se toca.
+        // "noción" en español normal NO se toca.
         TestSupport.expectEqual(
             VocabularyMatcher.apply(
                 to: "No tengo ni noción de todo eso en Code y Super.",
-                cloudReference: "No tengo ni noción de todo eso en Code y Super.",
                 vocabulary: vocab
             ),
             "No tengo ni noción de todo eso en Code y Super."
         )
 
-        // Capa 3: nombre propio capitalizado en mitad de frase se corrige incluso sin Deepgram.
+        // Capa 2: nombre propio capitalizado en mitad de frase.
         TestSupport.expectEqual(
             VocabularyMatcher.apply(
                 to: "A pesar de tener puesta la cuenta de Budgie, tira de la de David.",
-                cloudReference: "A pesar de tener puesta la cuenta de Budgy, tira de la de David.",
                 vocabulary: vocab
             ),
             "A pesar de tener puesta la cuenta de Budky, tira de la de David."
@@ -166,78 +135,40 @@ enum LocalCohereTests {
     }
 
     private static func testCleanupRouter() {
-        // Corto/medio limpio sin autocorrección -> salta el LLM (0 cuota, 0 ms).
-        TestSupport.expect(
+        func bypasses(language: String = "", prompt: String = "", style: WritingStyle = .formal, custom: String = "") -> Bool {
             CohereCleanupRouter.canBypassLLM(
-                cleanedTranscript: "Busca el archivo agents.md y revisa los tests del proyecto.",
-                recordedSeconds: 12.0,
-                outputLanguage: "",
-                styleInstruction: nil,
-                customSystemPrompt: "",
-                appName: "T3 Code",
-                bundleIdentifier: "dev.t3.code",
-                windowTitle: nil
-            ),
-            "clean short/medium dictation bypasses LLM"
-        )
+                outputLanguage: language, customSystemPrompt: prompt, style: style, customStyleInstruction: custom
+            )
+        }
+        TestSupport.expect(bypasses(), "local dictation never waits for the network")
+        TestSupport.expect(bypasses(style: .casual) && bypasses(style: .veryCasual), "built-in styles are applied on device")
+        TestSupport.expect(!bypasses(language: "English"), "translation still needs the LLM")
+        TestSupport.expect(!bypasses(prompt: "Responde en verso"), "a custom prompt still needs the LLM")
+        TestSupport.expect(!bypasses(style: .casual, custom: "Sin comas"), "an edited style still needs the LLM")
+        TestSupport.expect(!bypasses(style: .excited), "the excited style still needs the LLM")
+    }
 
-        // Dictado largo (>= 25 s) -> pasa por LLM para párrafos y pulido.
-        TestSupport.expect(
-            !CohereCleanupRouter.canBypassLLM(
-                cleanedTranscript: "Texto largo de ejemplo.",
-                recordedSeconds: 30.0,
-                outputLanguage: "",
-                styleInstruction: nil,
-                customSystemPrompt: "",
-                appName: "T3 Code",
-                bundleIdentifier: "dev.t3.code",
-                windowTitle: nil
-            ),
-            "long dictation >= 25s routes to LLM"
+    private static func testTextFinisher() {
+        TestSupport.expectEqual(
+            LocalTextFinisher.finish("Compra pan, punto y aparte, llama a Marta.", style: .formal),
+            "Compra pan.\nLlama a Marta."
         )
-
-        // Autocorrección -> pasa por LLM.
-        TestSupport.expect(
-            !CohereCleanupRouter.canBypassLLM(
-                cleanedTranscript: "Quedamos el martes, no perdón, el jueves.",
-                recordedSeconds: 5.0,
-                outputLanguage: "",
-                styleInstruction: nil,
-                customSystemPrompt: "",
-                appName: "T3 Code",
-                bundleIdentifier: "dev.t3.code",
-                windowTitle: nil
-            ),
-            "self-correction routes to LLM"
+        TestSupport.expectEqual(
+            LocalTextFinisher.finish("Hola, ¿qué tal? Te escribo luego.", style: .casual),
+            "Hola, qué tal? Te escribo luego"
         )
-
-        // Correo o idioma de salida -> pasa por LLM.
-        TestSupport.expect(
-            !CohereCleanupRouter.canBypassLLM(
-                cleanedTranscript: "Hola Juan, te mando el resumen.",
-                recordedSeconds: 4.0,
-                outputLanguage: "",
-                styleInstruction: nil,
-                customSystemPrompt: "",
-                appName: "Mail",
-                bundleIdentifier: "com.apple.mail",
-                windowTitle: "Inbox"
-            ),
-            "email app routes to LLM"
+        TestSupport.expectEqual(
+            LocalTextFinisher.finish("¿Vienes? Estoy con Budky y la API.", style: .veryCasual, vocabulary: ["Budky"]),
+            "vienes? estoy con Budky y la API"
         )
-        TestSupport.expect(
-            !CohereCleanupRouter.canBypassLLM(
-                cleanedTranscript: "Hola mundo.",
-                recordedSeconds: 2.0,
-                outputLanguage: "English",
-                styleInstruction: nil,
-                customSystemPrompt: "",
-                appName: "Notes",
-                bundleIdentifier: "com.apple.Notes",
-                windowTitle: nil
-            ),
-            "translation routes to LLM"
+        let sentence = "Esta frase de ejemplo tiene exactamente diez palabras bien contadas."
+        let first = Array(repeating: sentence, count: 5).joined(separator: " ")
+        let second = "Por otro lado " + Array(repeating: sentence, count: 4).joined(separator: " ")
+        TestSupport.expectEqual(
+            LocalTextFinisher.finish(first + " " + second, style: .formal),
+            first + "\n\n" + second
         )
+        TestSupport.expectEqual(LocalTextFinisher.finish(first, style: .formal), first)
     }
 
     private static func testLanguageNormalization() {

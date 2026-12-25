@@ -45,7 +45,7 @@ final class LocalCohereEngine: ObservableObject, @unchecked Sendable {
 
     @Published private(set) var status: Status = .stopped
 
-    private let queue = DispatchQueue(label: "app.freeflow.cohere")
+    private let queue = DispatchQueue(label: "app.freeflow.cohere", qos: .userInteractive)
     private var state: Status = .stopped
     private var process: Process?
     private var input: FileHandle?
@@ -242,6 +242,7 @@ final class LocalCohereEngine: ObservableObject, @unchecked Sendable {
         let process = Process()
         process.executableURL = helperURL
         process.arguments = [modelURL.path]
+        process.qualityOfService = .userInteractive
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
         process.standardInput = stdinPipe

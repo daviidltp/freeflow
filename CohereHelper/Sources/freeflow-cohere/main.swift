@@ -134,6 +134,8 @@ let inbox = Inbox()
 
 func serve(_ engine: Engine) {
     while let (id, request) = inbox.next() {
+        // Tras contestar, devuelve al sistema la memoria que el cálculo deja reservada.
+        defer { malloc_zone_pressure_relief(nil, 0) }
         if request.warm == true {
             _ = try? engine.transcribe([Float](repeating: 0, count: 16_000), language: "es")
             emit(["id": id, "text": ""])

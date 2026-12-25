@@ -145,41 +145,17 @@ enum LocalTranscriptCleaner {
     }
 }
 
-/// Decide cuándo el texto ya limpio de Cohere se puede pegar al instante (0 ms, 0 cuota)
-/// y cuándo compensa pasarlo por el LLM (párrafos en dictados largos, autocorrecciones,
-/// correos, estilos personalizados o traducción).
+/// El dictado local se termina siempre en el Mac. Solo pasa por el LLM lo que el usuario ha
+/// pedido expresamente y no se puede hacer sin él: traducir, instrucciones propias o el estilo
+/// «Excited!».
 enum CohereCleanupRouter {
-    static let maxLocalOnlySeconds = 25.0
-    static let maxLocalOnlyWords = 70
-
     static func canBypassLLM(
-        cleanedTranscript: String,
-        recordedSeconds: Double,
         outputLanguage: String,
-        styleInstruction: String?,
         customSystemPrompt: String,
-        appName: String?,
-        bundleIdentifier: String?,
-        windowTitle: String?
+        style: WritingStyle,
+        customStyleInstruction: String
     ) -> Bool {
-        guard outputLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        guard (styleInstruction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty else { return false }
-        guard customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        guard !AdaptiveCleanupRouter.isEmailApp(
-            appName: appName,
-            bundleIdentifier: bundleIdentifier,
-            windowTitle: windowTitle
-        ) else { return false }
-
-        let trimmed = cleanedTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-
-        let words = trimmed.split(whereSeparator: { $0.isWhitespace })
-        guard recordedSeconds < maxLocalOnlySeconds, words.count <= maxLocalOnlyWords else { return false }
-
-        // Autocorrecciones o comandos de formato explícito ("lista", "nueva línea", etc.) pasan por el LLM.
-        if AdaptiveCleanupRouter.containsSelfCorrectionCue(trimmed) { return false }
-        if AdaptiveCleanupRouter.containsFillerOrFormattingCue(trimmed) { return false }
-        return true
+        [outputLanguage, customSystemPrompt, customStyleInstruction]
+            .allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } && style != .excited
     }
 }
