@@ -14,10 +14,10 @@ struct TimedWord: Equatable, Sendable {
 /// Transcribe en el Mac mientras hablas, adelantando trabajo en cada pausa: al soltar la tecla
 /// el texto suele estar ya hecho y la espera no depende de lo que dure el dictado.
 ///
-/// - En cuanto callas un instante transcribe lo que lleva la ventana (borrador).
-/// - En una pausa clara da por bueno ese borrador y abre otra ventana que repite unos segundos,
-///   para que el modelo tenga contexto. Los dos textos se unen por el instante de cada palabra.
-/// - Al soltar reutiliza el borrador si ya cubre todo lo dicho; si no, solo transcribe la ventana.
+/// - En cuanto callas un instante alarga el borrador: transcribe solo lo nuevo y unos segundos de
+///   antes, para dar contexto, y une los dos textos por el instante de cada palabra.
+/// - En una pausa clara repasa la ventana entera, la da por buena y abre otra.
+/// - Al soltar reutiliza el borrador si ya cubre todo lo dicho; si no, solo falta el final.
 final class CohereLiveTranscriber: @unchecked Sendable {
     typealias ChunkTranscriber = @Sendable ([Int16], String?) async throws -> [TimedWord]
 
@@ -37,6 +37,9 @@ final class CohereLiveTranscriber: @unchecked Sendable {
     /// En un corte sin pausa, una palabra solo se da por buena si después suena todo esto.
     private static let forcedCutMargin = 100 // 2 s
     static let silenceFloor: Float = 150
+    /// Lo que repite cada alargue. Con menos ventana que el mínimo se transcribe entera.
+    private static let tailOverlapFrames = (longest: 150, shortest: 100)
+    private static let minimumTailWindowFrames = 6 * 50
     private static let silenceRatio: Float = 0.10
     /// El pico decae para que un golpe fuerte no deje sordo al detector.
     private static let peakDecay: Float = 0.998
@@ -44,11 +47,25 @@ final class CohereLiveTranscriber: @unchecked Sendable {
     private struct Draft {
         let endFrame: Int
         let words: [TimedWord]
+        /// La ventana se ha transcrito de una vez, sin alargues.
+        let isWhole: Bool
+    }
+
+    /// Lo que hay que transcribir y, si alarga un borrador, sus palabras y dónde se unen.
+    private struct Request {
+        let startFrame: Int
+        let base: [TimedWord]
+        let cut: Double
+
+        func join(_ words: [TimedWord]) -> [TimedWord] {
+            CohereLiveTranscriber.join(base.filter { ($0.start + $0.end) / 2 < cut }, words, at: cut)
+        }
     }
 
     private struct Job {
         let id: Int
         let endFrame: Int
+        let isWhole: Bool
         let task: Task<[TimedWord], Error>
     }
 
@@ -106,8 +123,10 @@ final class CohereLiveTranscriber: @unchecked Sendable {
         let running: Job? = lock.withLock {
             isClosed = true
             guard let job else { return nil }
-            // Un borrador que no llega al final ya no sirve: se corta para no hacer cola.
-            if job.endFrame <= lastAudibleFrame() {
+            // Un borrador que no llega al final ya no sirve, y repasar uno que ya llega tampoco:
+            // se cortan para no hacer cola.
+            let audible = lastAudibleFrame()
+            if job.endFrame <= audible || (draft?.endFrame ?? 0) > audible {
                 job.task.cancel()
                 self.job = nil
                 return nil
@@ -178,14 +197,16 @@ final class CohereLiveTranscriber: @unchecked Sendable {
         let silence = frameCount - 1 - lastSpeechFrame
         let window = frameCount - windowStart
         let fresh = lastSpeechFrame + 1 - (draft?.endFrame ?? windowStart)
-        if let draft, silence >= Self.closingPauseFrames, window >= Self.minimumClosingFrames,
-           draft.endFrame > lastSpeechFrame {
+        let isClosing = silence >= Self.closingPauseFrames && window >= Self.minimumClosingFrames
+        if let draft, isClosing, draft.endFrame > lastSpeechFrame {
+            guard draft.isWhole else { return startDraft(whole: true) }
             commit(draft, at: draft.endFrame)
             lastSpeechFrame = -1
-        } else if let draft, window >= Self.maximumWindowFrames, let cut = forcedCut(in: draft) {
-            commit(draft, at: cut)
+        } else if let draft, window >= Self.maximumWindowFrames {
+            guard draft.isWhole else { return startDraft(whole: true) }
+            if let cut = forcedCut(in: draft) { commit(draft, at: cut) }
         } else if (silence >= Self.draftPauseFrames && fresh > Self.minimumNewFrames) || fresh > Self.refreshFrames {
-            startDraft()
+            startDraft(whole: false)
         }
     }
 
@@ -244,20 +265,39 @@ final class CohereLiveTranscriber: @unchecked Sendable {
         Double(frame * frameSamples) / Double(sampleRate)
     }
 
-    private func startDraft() {
-        let window = audio(from: windowStart)
-        let offset = Self.seconds(windowStart)
+    private func startDraft(whole: Bool) {
+        let request = whole ? wholeWindow : nextRequest()
+        let window = audio(from: request.startFrame)
         let id = nextJobID
         nextJobID += 1
-        let language = self.language
-        let transcribeChunk = self.transcribeChunk
-        let task = Task { try await transcribeChunk(window, language).map { $0.shifted(by: offset) } }
-        let job = Job(id: id, endFrame: frameCount, task: task)
+        let task = Task { try await self.transcribe(window, for: request) }
+        let job = Job(id: id, endFrame: frameCount, isWhole: request.startFrame == windowStart, task: task)
         self.job = job
         Task { [weak self] in
             let result = await task.result
             self?.complete(job, with: result)
         }
+    }
+
+    private var wholeWindow: Request {
+        Request(startFrame: windowStart, base: [], cut: 0)
+    }
+
+    /// El final que le falta al borrador, si compensa frente a la ventana entera.
+    private func nextRequest() -> Request {
+        guard let draft, frameCount - windowStart >= Self.minimumTailWindowFrames else { return wholeWindow }
+        let latest = draft.endFrame - Self.tailOverlapFrames.shortest
+        let earliest = max(windowStart, draft.endFrame - Self.tailOverlapFrames.longest)
+        guard latest > earliest else { return wholeWindow }
+        let start = quietestFrame(in: earliest..<latest)
+        // Se unen en el silencio más claro de lo repetido, lejos de los dos bordes.
+        let cut = quietestFrame(in: (start + 40)..<(draft.endFrame - 20))
+        return Request(startFrame: start, base: draft.words, cut: Self.seconds(cut))
+    }
+
+    private func transcribe(_ window: [Int16], for request: Request) async throws -> [TimedWord] {
+        let offset = Self.seconds(request.startFrame)
+        return request.join(try await transcribeChunk(window, language).map { $0.shifted(by: offset) })
     }
 
     private func audio(from startFrame: Int) -> [Int16] {
@@ -275,25 +315,26 @@ final class CohereLiveTranscriber: @unchecked Sendable {
             case let .failure(error):
                 if !(error is CancellationError) { failure = error }
             case let .success(words):
-                draft = Draft(endFrame: finished.endFrame, words: words)
+                draft = Draft(endFrame: finished.endFrame, words: words, isWhole: finished.isWhole)
                 advance()
             }
         }
     }
 
     private func lastWords() async throws -> [TimedWord] {
-        let (reusable, window, offset): ([TimedWord]?, [Int16], Double) = lock.withLock {
+        let (reusable, request, window): ([TimedWord]?, Request, [Int16]) = lock.withLock {
             let audible = lastAudibleFrame()
             if audible < 0 || (draft == nil && lastSpeechFrame < 0 && !committed.isEmpty) {
-                return (committed, [], 0)
+                return (committed, wholeWindow, [])
             }
             if let draft, draft.endFrame > audible {
-                return (join(draft.words), [], 0)
+                return (join(draft.words), wholeWindow, [])
             }
-            return (nil, audio(from: windowStart), Self.seconds(windowStart))
+            let request = nextRequest()
+            return (nil, request, audio(from: request.startFrame))
         }
         if let reusable { return reusable }
-        let words = try await transcribeChunk(window, language).map { $0.shifted(by: offset) }
+        let words = try await transcribe(window, for: request)
         return lock.withLock { join(words) }
     }
 }
