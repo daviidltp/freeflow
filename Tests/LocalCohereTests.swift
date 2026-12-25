@@ -231,6 +231,18 @@ enum LocalCohereTests {
         _ = try? await interrupted.finish()
         TestSupport.expectEqual(live.values.last, Int(1.5 * Double(rate)))
 
+        // Con un borrador hecho, al soltar solo se transcribe lo nuevo y unos segundos repetidos.
+        let endings = SampleCounts()
+        let extended = CohereLiveTranscriber(language: "es") { samples, _ in
+            endings.append(samples.count)
+            return endings.values.count == 1 ? "Mira la lista por favor" : "lista por favor y me avisas"
+        }
+        await dictate(speech(6.0) + silence(0.2), to: extended)
+        await dictate(speech(1.0), to: extended)
+        let text0 = try? await extended.finish()
+        TestSupport.expectEqual(text0, "Mira la lista por favor y me avisas")
+        TestSupport.expect((endings.values.last ?? .max) <= 4 * rate, "releasing must not redo the whole window")
+
         // Dure lo que dure, al soltar nunca queda más que la última ventana.
         let long = SampleCounts()
         let endless = CohereLiveTranscriber(language: "es") { samples, _ in
