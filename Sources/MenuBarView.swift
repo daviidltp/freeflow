@@ -366,7 +366,7 @@ struct MenuBarView: View {
             Button(updateManager.isChecking ? "Buscando actualizaciones…" : "Buscar actualizaciones") {
                 Task { await updateManager.checkForUpdates(userInitiated: true) }
             }
-            .disabled(updateManager.isChecking || updateManager.updateStatus != .idle)
+            .disabled(updateManager.isChecking || !updateManager.updateStatus.allowsCheck)
 
             if updateManager.updateAvailable {
                 Divider()

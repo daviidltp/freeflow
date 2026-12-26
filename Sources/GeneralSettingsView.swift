@@ -369,7 +369,10 @@ private struct DictationSettingsPage: View {
             let destination = "El texto se envía a \(DictationModels.providerName(for: configuration.baseURL))."
             let models = appState.transcriptionEngine == .cohere
                 ? DictationReview.models(first: model)
-                : [model] + [appState.postProcessingFallbackModel].filter { $0 != model }
+                : PostProcessingService(
+                    apiKey: "", baseURL: configuration.baseURL,
+                    preferredModel: model, preferredFallbackModel: appState.postProcessingFallbackModel
+                ).candidateCleanupModels()
             let candidates = models.filter { !$0.isEmpty }
             let blocked = candidates.filter { paused($0) }
             let available = candidates.filter { !blocked.contains($0) }
@@ -785,7 +788,7 @@ private struct AppSettingsPage: View {
                 Button(updateManager.isChecking ? "Buscando…" : "Buscar ahora") {
                     Task { await updateManager.checkForUpdates(userInitiated: true) }
                 }
-                .disabled(updateManager.isChecking || updateManager.updateStatus != .idle)
+                .disabled(updateManager.isChecking || !updateManager.updateStatus.allowsCheck)
             }
             if updateManager.updateAvailable {
                 SettingsRowDivider()

@@ -11,6 +11,11 @@ enum DictationModelsTests {
         testCloudVoicesFindTheirKey()
         testCleanupOffersOnlyWhatWorks()
         testQuotaSaysWhatIsLeft()
+        let fallback = "openai/gpt-oss-20b"
+        let cloud = PostProcessingService(apiKey: "", baseURL: groq, preferredModel: qwen, preferredFallbackModel: fallback)
+        TestSupport.expectEqual(cloud.candidateCleanupModels(), [qwen, fallback, gptOSS])
+        let single = PostProcessingService(apiKey: "", baseURL: groq, preferredModel: qwen, preferredFallbackModel: qwen)
+        TestSupport.expectEqual(single.candidateCleanupModels(), [qwen])
         await testReviewStartsWithTheChosenModel()
     }
 

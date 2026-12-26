@@ -324,7 +324,7 @@ Behavior:
         }
     }
 
-    private func candidateCleanupModels() -> [String] {
+    func candidateCleanupModels() -> [String] {
         let primary = resolvedPrimaryModel()
         // If the user explicitly set primary == fallback, honor their request to disable retries.
         if !preferredFallbackModel.isEmpty && preferredFallbackModel == primary {

@@ -7,6 +7,10 @@ enum SemanticVersionTests {
         testOfficialPrereleaseOrdering()
         testInvalidVersionsAreRejected()
         testOnlyReleasesWithAMacInstallerCount()
+        TestSupport.expect(UpdateStatus.error("offline").allowsCheck, "A failed install must allow a new check")
+        for status in [UpdateStatus.downloading, .installing, .readyToRelaunch] {
+            TestSupport.expect(!status.allowsCheck, "Do not replace an update in progress")
+        }
     }
 
     private static func testCoreVersionOrdering() {

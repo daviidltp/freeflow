@@ -130,6 +130,13 @@ enum UpdateStatus: Equatable {
     case installing
     case readyToRelaunch
     case error(String)
+
+    var allowsCheck: Bool {
+        switch self {
+        case .idle, .error: return true
+        case .downloading, .installing, .readyToRelaunch: return false
+        }
+    }
 }
 
 // MARK: - Update Manager
@@ -225,13 +232,14 @@ final class UpdateManager: ObservableObject {
 
     @MainActor
     func checkForUpdates(userInitiated: Bool) async {
-        guard !isChecking, updateStatus == .idle else { return }
+        guard !isChecking, updateStatus.allowsCheck else { return }
         let currentBuildTag = Bundle.main.infoDictionary?["FreeFlowBuildTag"] as? String
         let currentVersionString = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
 
         // Las compiladas en local no llevan etiqueta: solo se mira si lo pides.
         guard userInitiated || currentBuildTag != nil else { return }
 
+        if case .error = updateStatus { updateStatus = .idle }
         isChecking = true
         defer { isChecking = false }
 
@@ -412,6 +420,7 @@ final class UpdateManager: ObservableObject {
     }
 
     private func clearAvailableUpdate() {
+        if case .error = updateStatus { updateStatus = .idle }
         updateAvailable = false
         latestRelease = nil
         latestReleaseVersion = ""
