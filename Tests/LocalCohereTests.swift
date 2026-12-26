@@ -220,7 +220,7 @@ enum LocalCohereTests {
             LocalTextFinisher.finish("Compra pan, punto y aparte, llama a Marta.", style: .formal),
             "Compra pan.\nLlama a Marta."
         )
-        for sentence in ["Me mola el salto de línea.", "Me mola el \"punto y aparte\".", "Eso es punto y aparte."] {
+        for sentence in ["Me mola el salto de línea.", "Me mola el \"punto y aparte\".", "Eso es punto y aparte.", "Dile que sí, press enter."] {
             TestSupport.expectEqual(LocalTextFinisher.finish(sentence, style: .formal), sentence)
         }
         TestSupport.expectEqual(

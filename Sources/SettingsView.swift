@@ -125,36 +125,6 @@ struct SettingsRow<Trailing: View>: View {
     }
 }
 
-/// Valor de la derecha que abre un menú: texto en negrita y una flecha, sin borde.
-struct SettingsMenu<Content: View>: View {
-    let value: String
-    let content: Content
-
-    init(_ value: String, @ViewBuilder content: () -> Content) {
-        self.value = value
-        self.content = content()
-    }
-
-    var body: some View {
-        Menu {
-            content
-        } label: {
-            // Un solo Text: el menú de macOS coloca las imágenes sueltas delante del texto.
-            (Text(value).font(WisprFonts.figtree(14, weight: .semibold))
-                + Text("  ")
-                + Text(Image(systemName: "chevron.up.chevron.down"))
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(WisprPalette.mutedForeground))
-                .foregroundColor(WisprPalette.foreground)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        // El menú de macOS deja 4 pt a la derecha; sin ellos, la flecha acaba donde los interruptores.
-        .padding(.trailing, -4)
-    }
-}
-
 struct ProviderSettingsFields: View {
     @EnvironmentObject var appState: AppState
     @Binding var apiBaseURLInput: String
@@ -173,11 +143,6 @@ struct ProviderSettingsFields: View {
     @State private var postProcessingModelDraft: String = ""
     @State private var postProcessingFallbackModelDraft: String = ""
     @State private var contextModelDraft: String = ""
-    /// Updated by the cooldown timer so warning labels clear at expiry without user interaction.
-    @State private var now: Date = Date()
-    /// Tracks whether the Settings window is the frontmost active window.
-    @Environment(\.controlActiveState) private var controlActiveState
-
     private func commitAPIBaseURL() {
         let trimmed = apiBaseURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
         apiBaseURLInput = trimmed.isEmpty ? AppState.defaultAPIBaseURL : trimmed
@@ -209,37 +174,6 @@ struct ProviderSettingsFields: View {
         postProcessingFallbackModelDraft = trimmed
         guard appState.postProcessingFallbackModel != trimmed else { return }
         appState.postProcessingFallbackModel = trimmed
-    }
-
-    /// True when this view's hosting window is the frontmost key window. While true a 5s timer
-    /// advances `now`, so a daily-limit warning appears within ~5s of being written and clears
-    /// within ~5s of expiry. SwiftUI removes the timer when this view leaves the hierarchy
-    /// (switching tabs or dismissing the Setup sheet). The timer must NOT be gated on a warning
-    /// already being visible: nothing else observes the UserDefaults cooldown keys, so a freshly
-    /// written cooldown would otherwise never trigger a re-render. Cost is negligible.
-    private var shouldRunCooldownTimer: Bool {
-        controlActiveState == .key
-    }
-
-    /// Reads the persisted daily-limit expiry date for a model directly from UserDefaults.
-    /// Uses the shared key from LLMCooldownManager to avoid duplicating the storage contract.
-    /// Returns nil if no daily limit is active or if the entry has already expired.
-    private func dailyCooldownExpiry(for model: String) -> Date? {
-        let key = LLMCooldownManager.udKey(for: model)
-        let timestamp = UserDefaults.standard.double(forKey: key)
-        guard timestamp > 0 else { return nil }
-        let date = Date(timeIntervalSince1970: timestamp)
-        return date > now ? date : nil
-    }
-
-    /// Formats a cooldown reset time, including the date only when the reset falls on a later day,
-    /// so a daily limit that resets after midnight is not shown as an ambiguous bare time.
-    private func formattedCooldownReset(_ expiry: Date) -> String {
-        // Calendar.isDate(_:inSameDayAs:) is a macOS-native calendar-aware same-day comparison.
-        if Calendar.current.isDate(expiry, inSameDayAs: now) {
-            return expiry.formatted(date: .omitted, time: .shortened)
-        }
-        return expiry.formatted(date: .abbreviated, time: .shortened)
     }
 
     private func commitContextModel() {
@@ -306,6 +240,7 @@ struct ProviderSettingsFields: View {
                 title: "Post-Processing Model",
                 subtitle: "Used for transcript cleanup and Edit Mode transforms.",
                 predefinedModels: providerLLMs,
+                recommendedModel: RecommendedSettings.cleanupModel,
                 defaultModel: providerDefaultLLM,
                 textDraft: $postProcessingModelDraft,
                 onCommit: commitPostProcessingModel,
@@ -315,22 +250,11 @@ struct ProviderSettingsFields: View {
                 }
             )
 
-            // Shows when this model has hit its daily Groq rate limit.
-            // Disappears automatically once the limit window resets.
-            if let expiry = dailyCooldownExpiry(for: appState.postProcessingModel) {
-                Label {
-                    Text("Daily limit reached — resets at \(formattedCooldownReset(expiry))")
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                }
-                .font(.caption)
-                .foregroundStyle(.orange)
-            }
-
             ModelDropdownView(
                 title: "Post-Processing Fallback Model",
                 subtitle: "Used as the explicit retry model for transcript cleanup and Edit Mode transforms.",
                 predefinedModels: providerLLMs,
+                recommendedModel: RecommendedSettings.fallbackModel,
                 defaultModel: providerDefaultFallbackLLM,
                 textDraft: $postProcessingFallbackModelDraft,
                 onCommit: commitPostProcessingFallbackModel,
@@ -340,22 +264,11 @@ struct ProviderSettingsFields: View {
                 }
             )
 
-            // Shows when the fallback model has also hit its daily limit.
-            // In this state, both models are unavailable until their limits reset.
-            if let expiry = dailyCooldownExpiry(for: appState.postProcessingFallbackModel) {
-                Label {
-                    Text("Fallback daily limit reached — resets at \(formattedCooldownReset(expiry))")
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                }
-                .font(.caption)
-                .foregroundStyle(.orange)
-            }
-
             ModelDropdownView(
                 title: "Context Model",
                 subtitle: "Used for context inference, with a text-only retry when screenshot analysis fails. Screenshot analysis requires a model that accepts image input.",
                 predefinedModels: ModelConfiguration.visionModels,
+                recommendedModel: RecommendedSettings.contextModel,
                 defaultModel: AppState.defaultContextModel,
                 textDraft: $contextModelDraft,
                 onCommit: commitContextModel,
@@ -369,6 +282,7 @@ struct ProviderSettingsFields: View {
                 title: "Transcription Model",
                 subtitle: "Used for speech-to-text transcription.",
                 predefinedModels: providerTranscriptionModels,
+                recommendedModel: RecommendedSettings.voiceModel,
                 defaultModel: providerDefaultTranscriptionModel,
                 textDraft: $transcriptionModelDraft,
                 onCommit: commitTranscriptionModel,
@@ -381,13 +295,19 @@ struct ProviderSettingsFields: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Transcription Language")
                     .font(.caption.weight(.semibold))
-                Picker("", selection: $appState.transcriptionLanguage) {
-                    ForEach(AppState.transcriptionLanguageOptions, id: \.code) { option in
-                        Text(option.name).tag(option.code)
+                Dropdown(
+                    "Transcription Language",
+                    value: AppState.transcriptionLanguageOptions.first { $0.code == appState.transcriptionLanguage }?.name
+                        ?? appState.transcriptionLanguage,
+                    style: .field,
+                    options: AppState.transcriptionLanguageOptions.map { option in
+                        DropdownOption(
+                            title: option.name,
+                            isSelected: appState.transcriptionLanguage == option.code,
+                            isRecommended: option.code == RecommendedSettings.language
+                        ) { appState.transcriptionLanguage = option.code }
                     }
-                }
-                .accessibilityLabel("Transcription Language")
-                .labelsHidden()
+                )
                 Text("Hint to the transcription model. Auto-detect works for most users. Pick a specific language if you see wrong-script characters (for example Chinese) appear in your output.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -445,19 +365,27 @@ struct ProviderSettingsFields: View {
 
             Divider()
 
-            Toggle(
-                "Stream audio while recording (realtime)",
-                isOn: $appState.realtimeStreamingEnabled
-            )
+            HStack(spacing: 8) {
+                Toggle(
+                    "Stream audio while recording (realtime)",
+                    isOn: $appState.realtimeStreamingEnabled
+                )
+                RecommendedSwitchTag(isOn: appState.realtimeStreamingEnabled, recommended: RecommendedSettings.streamsAudio)
+            }
             Text("Streams audio while you speak over Deepgram's /v1/listen or an OpenAI-compatible /v1/realtime WebSocket. Audio is sent to the provider during recording even if you later cancel.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            Toggle(
-                "Pre-clean finalized phrases while recording (speculative LLM)",
-                isOn: $appState.liveSpeculativeCleanupEnabled
-            )
-            .disabled(!appState.realtimeStreamingEnabled)
+            HStack(spacing: 8) {
+                Toggle(
+                    "Pre-clean finalized phrases while recording (speculative LLM)",
+                    isOn: $appState.liveSpeculativeCleanupEnabled
+                )
+                .disabled(!appState.realtimeStreamingEnabled)
+                RecommendedSwitchTag(
+                    isOn: appState.liveSpeculativeCleanupEnabled, recommended: RecommendedSettings.cleansWhileRecording
+                )
+            }
             Text("Opt-in: sends finalized Deepgram phrases to the cleanup LLM while you speak so stop-to-paste stays near-instant. Phrases are sent during recording even if you later cancel.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -522,15 +450,6 @@ struct ProviderSettingsFields: View {
                 contextModelDraft = value
             }
         }
-        // Tick every 5s while this view's window is key so a daily-limit warning can appear and
-        // auto-clear without any external state change. SwiftUI removes this timer when the
-        // window is backgrounded or this view leaves the hierarchy (tab switch or sheet dismissal).
-        if shouldRunCooldownTimer {
-            Color.clear.frame(width: 0, height: 0)
-                .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { value in
-                    now = value
-                }
-        }
     }
 }
 
@@ -581,6 +500,7 @@ struct SettingsView: View {
         }
         .font(WisprFonts.figtree(13))
         .tint(WisprPalette.foreground)
+        .dropdownHost()
     }
 }
 

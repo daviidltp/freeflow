@@ -25,7 +25,7 @@ enum AppTextInsertionCore {
         return false
     }
 
-    /// Checks role eligibility only; callers must still verify focus before sending Enter.
+    /// Checks role eligibility only; callers must still verify focus before pasting.
     static func isSupportedTextControl(role: String?, subrole: String?) -> Bool {
         guard subrole != "AXSecureTextField" else { return false }
         switch role {
@@ -34,7 +34,7 @@ enum AppTextInsertionCore {
         }
     }
 
-    /// Applies stricter eligibility to reading field contents than to foreground Enter.
+    /// Applies stricter eligibility to reading field contents than to foreground paste.
     static func canCapture(role: String?, subrole: String?) -> Bool {
         guard isSupportedTextControl(role: role, subrole: subrole) else { return false }
         // Native text views need not expose a subrole; secure controls use the text-field role.

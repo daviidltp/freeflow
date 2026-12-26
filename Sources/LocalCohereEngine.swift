@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import os.log
@@ -68,14 +69,20 @@ final class LocalCohereEngine: ObservableObject, @unchecked Sendable {
             candidates.append(URL(fileURLWithPath: (custom as NSString).expandingTildeInPath))
         }
         candidates.append(URL(fileURLWithPath: defaultSSDModelPath))
-        if let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            candidates.append(
-                support
-                    .appendingPathComponent("FreeFlow/Models", isDirectory: true)
-                    .appendingPathComponent(defaultModelFileName)
-            )
-        }
+        if let modelsFolder { candidates.append(modelsFolder.appendingPathComponent(defaultModelFileName)) }
         return candidates
+    }
+
+    private static var modelsFolder: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("FreeFlow/Models", isDirectory: true)
+    }
+
+    /// La crea si hace falta y la abre en Finder, para dejar ahí el modelo.
+    static func openModelsFolder() {
+        guard let modelsFolder else { return }
+        try? FileManager.default.createDirectory(at: modelsFolder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(modelsFolder)
     }
 
     static func resolvedModelURL(defaults: UserDefaults = .standard) -> URL? {

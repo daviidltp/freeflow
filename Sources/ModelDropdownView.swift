@@ -6,6 +6,7 @@ struct ModelDropdownView: View {
     let title: String
     let subtitle: String?
     let predefinedModels: [String]
+    let recommendedModel: String
     let defaultModel: String
     
     @Binding var textDraft: String
@@ -39,20 +40,24 @@ struct ModelDropdownView: View {
         )
     }
     
+    private func option(_ model: String) -> DropdownOption {
+        DropdownOption(
+            title: model,
+            isSelected: effectiveSelection.wrappedValue == model,
+            isRecommended: model == recommendedModel
+        ) { effectiveSelection.wrappedValue = model }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.caption.weight(.semibold))
             
             HStack(spacing: 8) {
-                Picker("", selection: effectiveSelection) {
-                    ForEach(predefinedModels, id: \.self) { model in
-                        Text(model).tag(model)
-                    }
-                    Divider()
-                    Text("Custom...").tag("Custom...")
-                }
-                .labelsHidden()
+                Dropdown(title, value: effectiveSelection.wrappedValue, style: .field, sections: [
+                    DropdownSection(options: predefinedModels.map(option)),
+                    DropdownSection(options: [option("Custom...")]),
+                ])
                 
                 if effectiveSelection.wrappedValue == "Custom..." {
                     TextField(defaultModel, text: $textDraft)

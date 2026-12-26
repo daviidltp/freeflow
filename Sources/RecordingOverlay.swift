@@ -1190,7 +1190,7 @@ private struct IslandUpdateView: View {
             HStack(spacing: 7) {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.system(size: 13, weight: .semibold))
-                Text("Update Available")
+                Text("Hay una versión nueva")
                     .font(WisprFonts.figtree(12, weight: .semibold))
                     .lineLimit(1)
             }

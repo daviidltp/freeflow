@@ -15,8 +15,6 @@ method_names = %w[
   insertTranscriptWhenShortcutReleased
   performAtTarget
   sameAccessibilityElement
-  pressEnterAfterPaste
-  pressEnterAtTarget
   userInputEventCounts
 ]
 
@@ -74,10 +72,10 @@ generated = <<~SWIFT
       }
 
       func testDispatchInsertion(
-          _ transcript: String, target: TestInsertionTarget?, shouldPressEnter: Bool, useOriginalField: Bool
+          _ transcript: String, target: TestInsertionTarget?, useOriginalField: Bool
       ) {
           insertTranscriptWhenShortcutReleased(
-              transcript, target: target, shouldPressEnter: shouldPressEnter, useOriginalField: useOriginalField
+              transcript, target: target, useOriginalField: useOriginalField
           )
       }
 
@@ -85,12 +83,6 @@ generated = <<~SWIFT
           _ target: TestInsertionTarget, action: @escaping () -> Bool, completion: @escaping (Bool) -> Void
       ) {
           performAtTarget(target, action: action, completion: completion)
-      }
-
-      func testScheduleEnterAfterPaste(
-          target: TestInsertionTarget?, completion: (() -> Void)? = nil
-      ) {
-          pressEnterAfterPaste(target: target, completion: completion)
       }
   }
 SWIFT

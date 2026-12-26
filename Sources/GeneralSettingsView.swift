@@ -69,17 +69,20 @@ private struct SettingsSwitchRow: View {
     let title: String
     let icon: String
     let detail: String?
+    let recommended: Bool?
     @Binding var isOn: Bool
 
-    init(_ title: String, icon: String, detail: String? = nil, isOn: Binding<Bool>) {
+    init(_ title: String, icon: String, detail: String? = nil, recommended: Bool? = nil, isOn: Binding<Bool>) {
         self.title = title
         self.icon = icon
         self.detail = detail
+        self.recommended = recommended
         self._isOn = isOn
     }
 
     var body: some View {
         SettingsRow(title, icon: icon, detail: detail) {
+            if let recommended { RecommendedSwitchTag(isOn: isOn, recommended: recommended) }
             Toggle(title, isOn: $isOn)
                 .labelsHidden()
                 .toggleStyle(.switch)
@@ -112,31 +115,17 @@ private func modelLabel(_ id: String) -> String {
     return String(trimmed.split(separator: "/").last ?? Substring(trimmed))
 }
 
-/// Opción de un menú, marcada si es la elegida.
-private struct SettingsMenuItem: View {
-    let title: String
-    let isSelected: Bool
-    let action: () -> Void
-
-    init(_ title: String, isSelected: Bool, action: @escaping () -> Void) {
-        self.title = title
-        self.isSelected = isSelected
-        self.action = action
-    }
-
-    var body: some View {
-        Toggle(title, isOn: Binding(get: { isSelected }, set: { _ in action() }))
-    }
-}
-
 // MARK: - Dictado
 
 private struct DictationSettingsPage: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject private var parakeet = LocalParakeetEngine.shared
     @ObservedObject private var cohere = LocalCohereEngine.shared
+    @ObservedObject private var usage = GroqUsageStore.shared
     /// Opción de la nube que espera su clave.
     @State private var pendingVoice: DictationModels.CloudVoice?
+    /// Se ha elegido Cohere sin tener su modelo.
+    @State private var wantsCohere = false
     @State private var pendingKey = ""
     @State private var isCheckingKey = false
     @State private var keyError: String?
@@ -144,25 +133,23 @@ private struct DictationSettingsPage: View {
     var body: some View {
         SettingsGroup {
             SettingsRow("Modelo de voz", icon: isVoiceLocal ? "laptopcomputer" : "cloud", detail: voiceDetail) {
-                SettingsMenu(voiceValue) {
-                    Section("En tu Mac") {
-                        SettingsMenuItem(
-                            LocalCohereEngine.isModelAvailable ? "Cohere Transcribe 2" : "Cohere Transcribe 2 (falta descargarlo)",
-                            isSelected: appState.transcriptionEngine == .cohere
-                        ) { select(.cohere) }
-                            .disabled(!LocalCohereEngine.isModelAvailable)
-                        if appState.transcriptionEngine == .parakeet {
-                            SettingsMenuItem("Parakeet v3", isSelected: true) {}
-                        }
+                Dropdown("Modelo de voz", value: voiceValue, sections: [
+                    DropdownSection(title: "En tu Mac", options: localVoices),
+                    DropdownSection(title: "En la nube", options: cloudVoices),
+                ])
+            }
+            if showsMissingModel {
+                SettingsRowDivider()
+                SettingsRow(
+                    "Falta el modelo de Cohere",
+                    icon: "arrow.down.circle",
+                    detail: "En huggingface.co/handy-computer está \(LocalCohereEngine.defaultModelFileName) (1,4 GB). "
+                        + "Guárdalo en la carpeta de modelos y vuelve a elegirlo."
+                ) {
+                    if appState.transcriptionEngine != .cohere {
+                        Button("Cancelar") { wantsCohere = false }
                     }
-                    Section("En la nube") {
-                        ForEach(DictationModels.cloudVoices) { voice in
-                            SettingsMenuItem(voice.label, isSelected: appState.cloudVoice == voice) { select(voice) }
-                        }
-                        if appState.transcriptionEngine == .cloud, appState.cloudVoice == nil {
-                            SettingsMenuItem(voiceValue, isSelected: true) {}
-                        }
-                    }
+                    Button("Abrir carpeta", action: LocalCohereEngine.openModelsFolder)
                 }
             }
             if let voice = voiceNeedingKey {
@@ -182,43 +169,45 @@ private struct DictationSettingsPage: View {
                 SettingsRowError(message: keyError)
             }
             SettingsRowDivider()
-            SettingsRow("Modelo de limpieza", icon: "wand.and.stars", detail: cleanupDetail) {
-                SettingsMenu(appState.activeCleanupModel.map(modelLabel) ?? "Sin IA") {
-                    SettingsMenuItem("Sin IA", isSelected: appState.activeCleanupModel == nil) { appState.selectCleanup(nil) }
-                    if !appState.cleanupModels.isEmpty {
-                        Section(DictationModels.providerName(for: appState.apiBaseURL)) {
-                            ForEach(appState.cleanupModels, id: \.self) { model in
-                                SettingsMenuItem(modelLabel(model), isSelected: appState.activeCleanupModel == model) {
-                                    appState.selectCleanup(model)
-                                }
-                            }
-                        }
-                    }
+            // Lo que queda en Groq va subiendo solo.
+            TimelineView(.periodic(from: .now, by: 60)) { _ in
+                SettingsRow("Modelo de limpieza", icon: "wand.and.stars", detail: cleanupDetail) {
+                    Dropdown(
+                        "Modelo de limpieza",
+                        value: appState.activeCleanupModel.map(modelLabel) ?? "Sin IA",
+                        sections: cleanupSections
+                    )
                 }
             }
         }
 
         SettingsGroup {
             SettingsRow("Idioma", icon: "globe") {
-                SettingsMenu(Self.spokenLanguageLabel(appState.transcriptionLanguage)) {
-                    ForEach(AppState.transcriptionLanguageOptions, id: \.code) { option in
-                        SettingsMenuItem(
-                            Self.spokenLanguageLabel(option.code),
-                            isSelected: appState.transcriptionLanguage == option.code
+                Dropdown(
+                    "Idioma",
+                    value: Self.spokenLanguageLabel(appState.transcriptionLanguage),
+                    options: AppState.transcriptionLanguageOptions.map { option in
+                        DropdownOption(
+                            title: Self.spokenLanguageLabel(option.code),
+                            isSelected: appState.transcriptionLanguage == option.code,
+                            isRecommended: option.code == RecommendedSettings.language
                         ) { appState.transcriptionLanguage = option.code }
                     }
-                }
+                )
             }
             SettingsRowDivider()
             SettingsRow("Traducir a", icon: "character.bubble", detail: translationDetail) {
-                SettingsMenu(translationLabel) {
-                    SettingsMenuItem("No traducir", isSelected: !isTranslating) { appState.outputLanguage = "" }
-                    ForEach(Self.translationLanguages, id: \.name) { language in
-                        SettingsMenuItem(language.label, isSelected: appState.outputLanguage == language.name) {
-                            appState.outputLanguage = language.name
-                        }
+                Dropdown(
+                    "Traducir a",
+                    value: translationLabel,
+                    options: ([("", "No traducir")] + Self.translationLanguages).map { language in
+                        DropdownOption(
+                            title: language.label,
+                            isSelected: language.name.isEmpty ? !isTranslating : appState.outputLanguage == language.name,
+                            isRecommended: language.name == RecommendedSettings.outputLanguage
+                        ) { appState.outputLanguage = language.name }
                     }
-                }
+                )
             }
         }
 
@@ -227,6 +216,7 @@ private struct DictationSettingsPage: View {
                 "Pegar donde empezaste",
                 icon: "text.cursor",
                 detail: "Aunque cambies de app mientras hablas.",
+                recommended: RecommendedSettings.pastesWhereYouStarted,
                 isOn: $appState.originalFieldInsertionEnabled
             )
             SettingsRowDivider()
@@ -234,22 +224,48 @@ private struct DictationSettingsPage: View {
                 "Recuperar el portapapeles",
                 icon: "doc.on.clipboard",
                 detail: "Después de pegar, vuelve lo que tenías copiado.",
+                recommended: RecommendedSettings.preservesClipboard,
                 isOn: $appState.preserveClipboard
-            )
-            SettingsRowDivider()
-            SettingsSwitchRow(
-                "Decir «press enter» para enviar",
-                icon: "return",
-                isOn: $appState.isPressEnterVoiceCommandEnabled
             )
         }
     }
 
     // MARK: Modelo de voz
 
-    private var isVoiceLocal: Bool { appState.transcriptionEngine != .cloud }
+    private var isVoiceLocal: Bool {
+        appState.transcriptionEngine != .cloud
+            && (appState.transcriptionEngine != .cohere || LocalCohereEngine.isModelAvailable)
+    }
 
     private var configuration: ValidatedAPIConfiguration { appState.committedAPIConfiguration }
+
+    private var localVoices: [DropdownOption] {
+        let hasCohere = LocalCohereEngine.isModelAvailable
+        let cohere = DropdownOption(
+            title: "Cohere Transcribe 2",
+            detail: hasCohere ? nil : "Falta el modelo en este Mac.",
+            isSelected: appState.transcriptionEngine == .cohere,
+            isRecommended: RecommendedSettings.engine == .cohere
+        ) {
+            select(nil)
+            if hasCohere { appState.selectVoice(.cohere) } else { wantsCohere = true }
+        }
+        // Parakeet ya no se ofrece; solo se ve si es el que está puesto.
+        guard appState.transcriptionEngine == .parakeet else { return [cohere] }
+        return [cohere, DropdownOption(title: "Parakeet v3", isSelected: true) {}]
+    }
+
+    private var cloudVoices: [DropdownOption] {
+        let voices = DictationModels.cloudVoices.map { voice in
+            DropdownOption(title: voice.label, isSelected: appState.cloudVoice == voice) { select(voice) }
+        }
+        guard appState.transcriptionEngine == .cloud, appState.cloudVoice == nil else { return voices }
+        return voices + [DropdownOption(title: voiceValue, isSelected: true) {}]
+    }
+
+    private var showsMissingModel: Bool {
+        (wantsCohere || appState.transcriptionEngine == .cohere) && !LocalCohereEngine.isModelAvailable
+    }
 
     private var voiceValue: String {
         switch appState.transcriptionEngine {
@@ -265,7 +281,11 @@ private struct DictationSettingsPage: View {
         case .cloud:
             return "Tu voz se envía a \(cloud)."
         case .cohere:
-            guard LocalCohereEngine.isModelAvailable else { return "Falta descargar el modelo en tu Mac." }
+            guard LocalCohereEngine.isModelAvailable else {
+                return DictationModels.voiceKey(configuration).isEmpty
+                    ? "Sin el modelo no se puede dictar."
+                    : "Mientras falte el modelo, tu voz se envía a \(cloud)."
+            }
             if case let .failed(message) = cohere.status { return "No se pudo cargar: \(message)" }
             if cohere.status == .loading { return "Tu voz se queda en el Mac. Cargando el modelo…" }
             return "Tu voz se queda en el Mac."
@@ -284,15 +304,11 @@ private struct DictationSettingsPage: View {
         return DictationModels.voiceKey(configuration).isEmpty ? appState.cloudVoice : nil
     }
 
-    private func select(_ engine: TranscriptionEngine) {
-        select(nil)
-        appState.selectVoice(engine)
-    }
-
     private func select(_ voice: DictationModels.CloudVoice?) {
         pendingKey = ""
         keyError = nil
         pendingVoice = nil
+        wantsCohere = false
         if let voice, !appState.selectVoice(voice) { pendingVoice = voice }
     }
 
@@ -314,11 +330,37 @@ private struct DictationSettingsPage: View {
 
     // MARK: Modelo de limpieza
 
+    private var cleanupSections: [DropdownSection] {
+        let none = DropdownSection(options: [
+            DropdownOption(title: "Sin IA", isSelected: appState.activeCleanupModel == nil) { appState.selectCleanup(nil) },
+        ])
+        guard !appState.cleanupModels.isEmpty else { return [none] }
+        let models = appState.cleanupModels.map { model in
+            DropdownOption(
+                title: modelLabel(model),
+                detail: reading(model).map { DictationModels.quota($0) },
+                isSelected: appState.activeCleanupModel == model,
+                isRecommended: model == RecommendedSettings.cleanupModel
+            ) { appState.selectCleanup(model) }
+        }
+        return [none, DropdownSection(title: DictationModels.providerName(for: appState.apiBaseURL), options: models)]
+    }
+
+    /// Última lectura de la cuota; solo la da Groq.
+    private func reading(_ model: String) -> GroqRateLimitSnapshot? {
+        DictationModels.isGroq(configuration.baseURL) ? usage.cleanup[model] : nil
+    }
+
     private var cleanupDetail: String {
         if configuration.apiKey.isEmpty { return "Para usar IA falta la clave, en Avanzado." }
         if appState.cleanupModels.isEmpty { return "Con Cohere solo se puede usar Groq. Ponlo en Avanzado." }
-        if appState.activeCleanupModel != nil {
-            return "El texto se envía a \(DictationModels.providerName(for: configuration.baseURL))."
+        if let model = appState.activeCleanupModel {
+            let destination = "El texto se envía a \(DictationModels.providerName(for: configuration.baseURL))."
+            let models = appState.transcriptionEngine == .cohere
+                ? DictationReview.models(first: model)
+                : [model] + [appState.postProcessingFallbackModel].filter { $0 != model }
+            let readings = models.compactMap { model in reading(model).map { (modelLabel(model), $0) } }
+            return [destination, DictationModels.quota(readings)].compactMap { $0 }.joined(separator: " ")
         }
         return "El texto se limpia en tu Mac, según elijas en Estilo."
     }
@@ -368,22 +410,23 @@ private struct SoundSettingsPage: View {
     var body: some View {
         SettingsGroup {
             SettingsRow("Micrófono", icon: "mic") {
-                SettingsMenu(microphoneValue) {
-                    option("Automático", id: MicrophoneSelectionCore.automaticID)
-                    option("El del sistema", id: MicrophoneSelectionCore.systemDefaultID)
-                    ForEach(appState.availableMicrophones) { device in
-                        option(device.name, id: device.uid)
-                    }
-                }
+                Dropdown("Micrófono", value: microphoneValue, options: [
+                    option("Automático", id: MicrophoneSelectionCore.automaticID),
+                    option("El del sistema", id: MicrophoneSelectionCore.systemDefaultID),
+                ] + appState.availableMicrophones.map { option($0.name, id: $0.uid) })
             }
             SettingsRowDivider()
             SettingsSwitchRow(
                 "Silenciar el Mac al dictar",
                 icon: "speaker.slash",
+                recommended: RecommendedSettings.silencesMac,
                 isOn: $appState.dictationAudioInterruptionEnabled
             )
             SettingsRowDivider()
             SettingsRow("Sonidos de aviso", icon: "bell") {
+                if alertVolume.wrappedValue != RecommendedSettings.alertVolume {
+                    RecommendedTag(text: "Recomendado: al máximo")
+                }
                 HStack(spacing: 10) {
                     Image(systemName: "speaker.slash.fill")
                     Slider(value: alertVolume, in: 0...1) { isEditing in
@@ -413,8 +456,10 @@ private struct SoundSettingsPage: View {
         )
     }
 
-    private func option(_ name: String, id: String) -> some View {
-        SettingsMenuItem(name, isSelected: microphoneValue == name) { appState.selectedMicrophoneID = id }
+    private func option(_ name: String, id: String) -> DropdownOption {
+        DropdownOption(
+            title: name, isSelected: microphoneValue == name, isRecommended: id == RecommendedSettings.microphoneID
+        ) { appState.selectedMicrophoneID = id }
     }
 
     private var microphoneValue: String {
@@ -437,40 +482,49 @@ private struct IslandSettingsPage: View {
     var body: some View {
         SettingsGroup {
             SettingsRow("Aspecto", icon: "waveform.path") {
-                SettingsMenu(Self.label(for: style)) {
-                    ForEach(IslandChipStyle.allCases) { option in
-                        SettingsMenuItem(Self.label(for: option), isSelected: style == option) { style = option }
-                    }
-                }
+                Dropdown("Aspecto", value: Self.label(for: style), options: IslandChipStyle.allCases.map { option in
+                    DropdownOption(
+                        title: Self.label(for: option),
+                        isSelected: style == option,
+                        isRecommended: option == RecommendedSettings.islandStyle
+                    ) { style = option }
+                })
             }
             if style != .classic {
                 SettingsRowDivider()
                 SettingsRow("Tema", icon: "circle.lefthalf.filled") {
-                    SettingsMenu(Self.label(for: theme)) {
-                        ForEach(IslandThemePreference.allCases) { option in
-                            SettingsMenuItem(Self.label(for: option), isSelected: theme == option) { theme = option }
-                        }
-                    }
+                    Dropdown("Tema", value: Self.label(for: theme), options: IslandThemePreference.allCases.map { option in
+                        DropdownOption(
+                            title: Self.label(for: option),
+                            isSelected: theme == option,
+                            isRecommended: option == RecommendedSettings.islandTheme
+                        ) { theme = option }
+                    })
                 }
             }
             SettingsRowDivider()
             SettingsRow("Posición", icon: "rectangle.center.inset.filled") {
-                SettingsMenu(Self.label(for: anchor)) {
-                    ForEach([IslandAnchor.top, .bottom, .left, .right], id: \.self) { option in
-                        SettingsMenuItem(Self.label(for: option), isSelected: anchor == option) {
+                Dropdown("Posición", value: Self.label(for: anchor), options: [IslandAnchor.top, .bottom, .left, .right].map { option in
+                    DropdownOption(
+                        title: Self.label(for: option),
+                        isSelected: anchor == option,
+                        isRecommended: option == RecommendedSettings.islandAnchor
+                    ) {
                             anchor = option
                             appState.overlayManager.applyAnchorChange()
                         }
-                    }
-                }
+                })
             }
             SettingsRowDivider()
-            SettingsSwitchRow("Cronómetro", icon: "timer", isOn: $showRecordingTimer)
+            SettingsSwitchRow(
+                "Cronómetro", icon: "timer", recommended: RecommendedSettings.showsTimer, isOn: $showRecordingTimer
+            )
             SettingsRowDivider()
             SettingsSwitchRow(
                 "Barrita en reposo",
                 icon: "capsule",
                 detail: "Al pasar el ratón se convierte en un botón para dictar.",
+                recommended: RecommendedSettings.showsIdleIsland,
                 isOn: $showIdleIsland
             )
             .onChange(of: showIdleIsland) { _ in appState.overlayManager.refreshIdleIsland() }
@@ -531,24 +585,7 @@ private struct ShortcutSettingsPage: View {
 
         SettingsGroup {
             SettingsRow("Modo edición", icon: "pencil", detail: "Selecciona un texto y di qué quieres cambiar.") {
-                SettingsMenu(editModeLabel) {
-                    SettingsMenuItem("Desactivado", isSelected: !appState.isCommandModeEnabled) {
-                        _ = appState.setCommandModeEnabled(false)
-                    }
-                    SettingsMenuItem("Con tu atajo", isSelected: editModeLabel == "Con tu atajo") { enableEditMode(.automatic) }
-                    Section("Con tu atajo y otra tecla") {
-                        ForEach(CommandModeManualModifier.allCases) { modifier in
-                            SettingsMenuItem(
-                                ShortcutNames.spanish(modifier.title),
-                                isSelected: appState.isCommandModeEnabled && appState.commandModeStyle == .manual
-                                    && appState.commandModeManualModifier == modifier
-                            ) {
-                                _ = appState.setCommandModeManualModifier(modifier)
-                                enableEditMode(.manual)
-                            }
-                        }
-                    }
-                }
+                Dropdown("Modo edición", value: editModeLabel, sections: editModeSections)
             }
             SettingsRowError(message: appState.commandModeManualModifierValidationMessage)
         }
@@ -575,24 +612,27 @@ private struct ShortcutSettingsPage: View {
                         .disabled(capture.binding == nil)
                 }
             } else {
-                SettingsMenu(ShortcutNames.spanish(selection.displayName)) {
-                    SettingsMenuItem("Desactivado", isSelected: selection.isDisabled) { select(.disabled, for: role) }
-                    ForEach(ShortcutPreset.allCases) { preset in
-                        SettingsMenuItem(ShortcutNames.spanish(preset.title), isSelected: selection == preset.binding) {
-                            select(preset.binding, for: role)
-                        }
-                    }
-                    if let saved = appState.savedCustomShortcut(for: role) {
-                        SettingsMenuItem(ShortcutNames.spanish(saved.displayName), isSelected: selection == saved) {
-                            select(saved, for: role)
-                        }
-                    }
-                    Divider()
-                    Button("Grabar otro…") { startCapture(for: role) }
-                }
+                Dropdown(title, value: ShortcutNames.spanish(selection.displayName), sections: [
+                    DropdownSection(options: bindings(for: role).map { binding in
+                        DropdownOption(
+                            title: ShortcutNames.spanish(binding.selectionTitle),
+                            isSelected: selection == binding,
+                            isRecommended: binding == RecommendedSettings.shortcut(for: role)
+                        ) { select(binding, for: role) }
+                    }),
+                    DropdownSection(options: [DropdownOption(title: "Grabar otro…") { startCapture(for: role) }]),
+                ])
             }
         }
         SettingsRowError(message: errors[role])
+    }
+
+    /// Los de siempre, el recomendado y el que haya grabado la persona.
+    private func bindings(for role: ShortcutRole) -> [ShortcutBinding] {
+        let extra = [RecommendedSettings.shortcut(for: role), appState.savedCustomShortcut(for: role)].compactMap { $0 }
+        return extra.reduce([.disabled] + ShortcutPreset.allCases.map(\.binding)) { list, binding in
+            list.contains(binding) ? list : list + [binding]
+        }
     }
 
     private func select(_ binding: ShortcutBinding, for role: ShortcutRole) {
@@ -617,6 +657,32 @@ private struct ShortcutSettingsPage: View {
     }
 
     // MARK: Modo edición
+
+    private var editModeSections: [DropdownSection] {
+        let modifiers = CommandModeManualModifier.allCases.map { modifier in
+            DropdownOption(
+                title: ShortcutNames.spanish(modifier.title),
+                isSelected: appState.isCommandModeEnabled && appState.commandModeStyle == .manual
+                    && appState.commandModeManualModifier == modifier
+            ) {
+                _ = appState.setCommandModeManualModifier(modifier)
+                enableEditMode(.manual)
+            }
+        }
+        return [
+            DropdownSection(options: [
+                DropdownOption(
+                    title: "Desactivado",
+                    isSelected: !appState.isCommandModeEnabled,
+                    isRecommended: !RecommendedSettings.usesEditMode
+                ) { _ = appState.setCommandModeEnabled(false) },
+                DropdownOption(title: "Con tu atajo", isSelected: editModeLabel == "Con tu atajo") {
+                    enableEditMode(.automatic)
+                },
+            ]),
+            DropdownSection(title: "Con tu atajo y otra tecla", options: modifiers),
+        ]
+    }
 
     private func enableEditMode(_ style: CommandModeStyle) {
         _ = appState.setCommandModeStyle(style)
@@ -671,27 +737,23 @@ private struct AppSettingsPage: View {
                 }
             }
             SettingsRowDivider()
-            SettingsSwitchRow("Icono en la barra de menús", icon: "menubar.rectangle", isOn: $showMenuBarIcon)
+            SettingsSwitchRow(
+                "Icono en la barra de menús",
+                icon: "menubar.rectangle",
+                recommended: RecommendedSettings.showsMenuBarIcon,
+                isOn: $showMenuBarIcon
+            )
             SettingsRowDivider()
-            SettingsSwitchRow("Ocultar del Dock al cerrar la ventana", icon: "dock.rectangle", isOn: $hideDockIconWhenClosed)
+            SettingsSwitchRow(
+                "Ocultar del Dock al cerrar la ventana",
+                icon: "dock.rectangle",
+                recommended: RecommendedSettings.hidesDockIcon,
+                isOn: $hideDockIconWhenClosed
+            )
         }
 
         SettingsGroup {
-            SettingsSwitchRow(
-                "Buscar actualizaciones automáticamente",
-                icon: "arrow.triangle.2.circlepath",
-                isOn: Binding(
-                    get: { updateManager.autoCheckEnabled },
-                    set: { updateManager.autoCheckEnabled = $0 }
-                )
-            )
-            SettingsRowDivider()
-            SettingsRow("Versión \(version)", icon: "info.circle") {
-                Button(updateManager.isChecking ? "Buscando…" : "Buscar ahora") {
-                    Task { await updateManager.checkForUpdates(userInitiated: true) }
-                }
-                .disabled(updateManager.isChecking || updateManager.updateStatus != .idle)
-            }
+            SettingsRow("Versión \(version)", icon: "info.circle") { EmptyView() }
             if updateManager.updateAvailable {
                 SettingsRowDivider()
                 updateRow
@@ -735,7 +797,8 @@ private struct AppSettingsPage: View {
     private var version: String {
         let info = Bundle.main.infoDictionary ?? [:]
         let number = info["CFBundleShortVersionString"] as? String ?? "desconocida"
-        guard let build = info["FreeFlowBuildTag"] as? String ?? info["CFBundleVersion"] as? String, build != number else {
+        guard let build = info["FreeFlowBuildTag"] as? String ?? info["CFBundleVersion"] as? String,
+              build != number, build != "v\(number)" else {
             return number
         }
         return "\(number) (\(build))"
@@ -802,11 +865,17 @@ private struct AdvancedSettingsPage: View {
     var body: some View {
         SettingsGroup("Limpieza") {
             SettingsRow("Proveedor", icon: "server.rack") {
-                SettingsMenu(textProvider.rawValue) {
-                    ForEach([Provider.groq, .cloudflare, .cerebras, .other], id: \.self) { provider in
-                        SettingsMenuItem(provider.rawValue, isSelected: textProvider == provider) { useForText(provider) }
+                Dropdown(
+                    "Proveedor de limpieza",
+                    value: textProvider.rawValue,
+                    options: [Provider.groq, .cloudflare, .cerebras, .other].map { provider in
+                        DropdownOption(
+                            title: provider.rawValue,
+                            isSelected: textProvider == provider,
+                            isRecommended: provider == .groq && DictationModels.isGroq(RecommendedSettings.textProviderURL)
+                        ) { useForText(provider) }
                     }
-                }
+                )
             }
             if textProvider == .cloudflare {
                 SettingsRowDivider()
@@ -836,14 +905,18 @@ private struct AdvancedSettingsPage: View {
                 icon: "server.rack",
                 detail: appState.transcriptionEngine == .cohere ? "Solo si falla el modelo de tu Mac." : nil
             ) {
-                SettingsMenu(voiceProvider.rawValue) {
-                    ForEach([Provider.groq, .deepgram, .other], id: \.self) { provider in
-                        SettingsMenuItem(provider.rawValue, isSelected: voiceProvider == provider) { useForVoice(provider) }
+                Dropdown(
+                    "Proveedor de voz",
+                    value: voiceProvider.rawValue,
+                    options: ([.groq, .deepgram, .other] + (textProvider == .other ? [.same] : [])).map { provider in
+                        DropdownOption(
+                            title: provider.rawValue,
+                            isSelected: voiceProvider == provider,
+                            isRecommended: provider == .deepgram
+                                && DictationModels.isDeepgram(RecommendedSettings.voiceProviderURL)
+                        ) { useForVoice(provider) }
                     }
-                    if textProvider == .other {
-                        SettingsMenuItem(Provider.same.rawValue, isSelected: voiceProvider == .same) { useForVoice(.same) }
-                    }
-                }
+                )
             }
             if voiceProvider == .other {
                 SettingsRowDivider()
