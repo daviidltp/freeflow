@@ -95,7 +95,7 @@ Coordinate release work with a maintainer. Follow the [release guide](docs/RELEA
    - **Changes** — the files touched and the nature of each change.
    - **Test plan** — how you verified the change works (manual testing steps, `make check` results, edge cases checked).
    - **Risk** — privacy, permissions, migration, and release impact, including when none applies.
-3. Keep PRs focused and small. An automated labeler flags PRs over 1000 lines with a reminder that large PRs may be rejected — if your change is large, consider splitting it into multiple PRs.
+3. Keep PRs focused and small. PRs over 1000 lines may be rejected — if your change is large, consider splitting it into multiple PRs.
 4. A bot ([CodeRabbit](https://coderabbit.ai)) posts an automated review on new PRs. Addressing its actionable comments helps move the review forward.
 5. Be responsive to feedback from maintainers and other contributors.
 
