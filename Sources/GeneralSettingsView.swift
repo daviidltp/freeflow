@@ -338,7 +338,7 @@ private struct DictationSettingsPage: View {
         let models = appState.cleanupModels.map { model in
             DropdownOption(
                 title: modelLabel(model),
-                detail: reading(model).map { DictationModels.quota($0) },
+                detail: quotaDetail(model),
                 isSelected: appState.activeCleanupModel == model,
                 isRecommended: model == RecommendedSettings.cleanupModel
             ) { appState.selectCleanup(model) }
@@ -351,6 +351,17 @@ private struct DictationSettingsPage: View {
         DictationModels.isGroq(configuration.baseURL) ? usage.cleanup[model] : nil
     }
 
+    private func paused(_ model: String) -> Bool {
+        let host = URL(string: configuration.baseURL)?.host
+        return LLMCooldownManager.shared.isInCooldownSync(TranscriptionService.cooldownKey(model: model, host: host))
+    }
+
+    private func quotaDetail(_ model: String) -> String? {
+        if paused(model) { return "En pausa por el límite de uso." }
+        guard DictationModels.isGroq(configuration.baseURL) else { return nil }
+        return reading(model).map { DictationModels.quota($0) } ?? "Cuota aún sin consultar."
+    }
+
     private var cleanupDetail: String {
         if configuration.apiKey.isEmpty { return "Para usar IA falta la clave, en Avanzado." }
         if appState.cleanupModels.isEmpty { return "Con Cohere solo se puede usar Groq. Ponlo en Avanzado." }
@@ -359,8 +370,15 @@ private struct DictationSettingsPage: View {
             let models = appState.transcriptionEngine == .cohere
                 ? DictationReview.models(first: model)
                 : [model] + [appState.postProcessingFallbackModel].filter { $0 != model }
-            let readings = models.compactMap { model in reading(model).map { (modelLabel(model), $0) } }
-            return [destination, DictationModels.quota(readings)].compactMap { $0 }.joined(separator: " ")
+            let candidates = models.filter { !$0.isEmpty }
+            let blocked = candidates.filter { paused($0) }
+            let available = candidates.filter { !blocked.contains($0) }
+            let readings = available.compactMap { model in reading(model).map { (modelLabel(model), $0) } }
+            let status = available.isEmpty ? "La limpieza con IA está en pausa." : destination
+            let pause = blocked.isEmpty ? nil : "En pausa: " + blocked.map(modelLabel).joined(separator: ", ") + "."
+            let quota = DictationModels.quota(readings)
+                ?? (!available.isEmpty && DictationModels.isGroq(configuration.baseURL) ? "Cuota aún sin consultar." : nil)
+            return [status, pause, quota].compactMap { $0 }.joined(separator: " ")
         }
         return "El texto se limpia en tu Mac, según elijas en Estilo."
     }
