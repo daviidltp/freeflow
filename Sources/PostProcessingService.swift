@@ -59,7 +59,8 @@ Cleanup rules:
 - Context is only a spelling/formatting hint for words already spoken (e.g. matching a spoken recipient name to the visible spelling); never invent unspoken names or content.
 - Paragraphs: for longer multi-thought dictations (4+ sentences), split into natural paragraphs separated by a blank line when the topic or angle shifts.
 - Email: put a spoken greeting on line 1 + blank line + body, and a spoken closing ("thanks", "best") in its own final paragraph; never invent greetings/closings.
-- Lists: only format as a list when explicitly requested ("bullet list", "lista numerada"), not when "first/second" or "bullet" is ordinary prose.
+- Use one plain line per item for clearly dictated lists. Keep spoken numbering as 1., 2., etc. Use hyphens for announced unnumbered lists. Never turn quantities or ordinary prose into lists.
+- Format unambiguous amounts, percentages, times and email addresses (25 €, 15 %, 16:30, ana@example.com). Never guess values or missing details.
 """
     static let commandModeSystemPrompt = """
 You transform highlighted text according to a spoken editing command.

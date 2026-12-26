@@ -22,7 +22,7 @@ enum LocalTextFinisher {
     static func finish(_ input: String, style: WritingStyle, vocabulary: [String] = []) -> String {
         var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "" }
-        text = applySpokenBreaks(text)
+        text = DictationFormat.standaloneAmount(text) ?? DictationFormat.numberedList(applySpokenBreaks(text))
         text = text.components(separatedBy: "\n").map(splitParagraphs).joined(separator: "\n")
         return apply(style, to: text, vocabulary: vocabulary)
     }

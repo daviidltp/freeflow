@@ -2734,11 +2734,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// Pone el estilo a lo que devuelve el LLM y quita las muletillas que deje. Si hay una instrucción
     /// propia, ya lo ha hecho él.
     private func applyingStyle(_ text: String, context: AppContext) -> String {
-        let style = styleChoice(
+        let choice = styleChoice(
             appName: context.appName, bundleIdentifier: context.bundleIdentifier, windowTitle: context.windowTitle
-        ).style
+        )
+        let style = choice.style
         guard WritingStyleStore.shared.customInstruction(for: style).isEmpty else { return text }
-        let text = LocalTranscriptCleaner.removePunctuatedFillers(text)
+        let cleaned = LocalTranscriptCleaner.removePunctuatedFillers(text)
+        let text = choice.cleanup == .clean ? DictationFormat.numberedList(cleaned) : cleaned
         return LocalTextFinisher.apply(style, to: text, vocabulary: VocabularyMatcher.parseTerms(from: customVocabulary))
     }
 
@@ -2788,7 +2790,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return finishHeard(transcript, style: choice.style, cleanup: choice.cleanup)
         }
         let vocabulary = VocabularyMatcher.parseTerms(from: customVocabulary)
-        let local = LocalTextFinisher.applySpokenBreaks(VocabularyReplacements.applyStored(transcript))
+        let local = DictationFormat.numberedList(
+            LocalTextFinisher.applySpokenBreaks(VocabularyReplacements.applyStored(transcript))
+        )
         var reviewed: (text: String, model: String)?
         if !preserveExactWording, DictationReview.isEnabled,
            local.split(whereSeparator: \.isWhitespace).count >= DictationReview.minimumWords {

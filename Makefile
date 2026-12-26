@@ -23,6 +23,7 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/ContextInferenceFailure.swift \
 	Sources/DeepgramRealtimeService.swift \
 	Sources/DictationModels.swift \
+	Sources/DictationFormat.swift \
 	Sources/DictationReview.swift \
 	Sources/DictationStats.swift \
 	Sources/DropdownCore.swift \
