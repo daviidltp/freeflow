@@ -169,7 +169,7 @@ Behavior:
                 for model in DictationReview.models
                 where !(await LLMCooldownManager.shared.isInCooldown(self.cooldownKey(for: model))) {
                     if let answer = try? await self.reviewAnswer(text, vocabulary: vocabulary, model: model) {
-                        return DictationReview.accepted(answer, for: text).map { ($0, model) }
+                        return DictationReview.accepted(answer, for: text, vocabulary: vocabulary).map { ($0, model) }
                     }
                     if Task.isCancelled { return nil }
                 }

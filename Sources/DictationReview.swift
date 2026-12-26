@@ -53,12 +53,16 @@ enum DictationReview {
 
     /// La respuesta, o `nil` si no parece el mismo dictado: quitar mucho, alargar o meter
     /// palabras propias es resumir o contestar.
-    static func accepted(_ answer: String, for text: String) -> String? {
+    static func accepted(_ answer: String, for text: String, vocabulary: [String]) -> String? {
         let cleaned = answer
             .replacingOccurrences(of: #"</?d>"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let before = wordCount(text), after = wordCount(cleaned)
         guard after > 0, after * 5 >= before * 2, after <= before + 3 else { return nil }
+        // Un nombre del diccionario que nadie ha dicho ("Superwhisper" -> "Wispr Flow").
+        guard vocabulary.allSatisfy({
+            !cleaned.localizedCaseInsensitiveContains($0) || VocabularyMatcher.isHeard($0, in: text)
+        }) else { return nil }
         let spoken = Set(words(text)), written = words(cleaned)
         let new = written.filter { !spoken.contains($0) }.count
         return new <= min(written.count / 2, max(3, written.count / 4)) ? cleaned : nil

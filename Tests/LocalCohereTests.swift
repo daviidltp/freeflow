@@ -64,12 +64,14 @@ enum LocalCohereTests {
                 let body = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": answer]]]])
                 return (body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             })
-            return await service.review(text, vocabulary: ["Budky"])?.text
+            return await service.review(text, vocabulary: ["Budky", "Claude", "Wispr Flow"])?.text
         }
         let better = await review("Dame tres, no, cuatro opciones.", answer: "Dame cuatro opciones.")
         TestSupport.expectEqual(better, "Dame cuatro opciones.")
         let short = await review("Pregúntale a Claudia", answer: "Pregúntale a Claude.")
         TestSupport.expectEqual(short, "Pregúntale a Claude.")
+        let swapped = await review("Compáralo con los ajustes de Super Whisper.", answer: "Compáralo con los ajustes de Wispr Flow.")
+        TestSupport.expect(swapped == nil, "a dictionary name nobody said must not appear")
         for answer in ["Son las seis.", "En Japón son las seis de la tarde, ocho horas más que aquí."] {
             let answered = await review("¿Qué hora es en Japón?", answer: answer)
             TestSupport.expect(answered == nil, "an answer is not a cleanup")

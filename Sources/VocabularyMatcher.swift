@@ -128,6 +128,18 @@ enum VocabularyMatcher {
         return score >= properNounMinSimilarity ? score : nil
     }
 
+    /// Si algo de lo dicho suena, aunque sea de lejos, como el término. Más laxo que la corrección
+    /// automática: sirve para descartar un nombre que nadie ha pronunciado.
+    static func isHeard(_ term: String, in text: String) -> Bool {
+        let codes = tokenize(text).map { phoneticCode($0.raw) }
+        let sound = blurred(phoneticCode(term))
+        return (1...(term.split(separator: " ").count + 1)).contains { length in
+            codes.indices.dropLast(length - 1).contains { start in
+                sequenceSimilarity(blurred(codes[start..<(start + length)].joined()), sound) >= 0.70
+            }
+        }
+    }
+
     private static func isSentenceStart(_ position: String.Index, in text: String) -> Bool {
         text[..<position].last { !$0.isWhitespace || $0.isNewline }.map { $0.isNewline || ".…?!¿¡:«“\"".contains($0) } ?? true
     }
