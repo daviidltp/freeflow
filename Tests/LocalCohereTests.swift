@@ -67,6 +67,8 @@ enum LocalCohereTests {
         TestSupport.expectEqual(DictationFormat.numberedList("Lista de la compra: 1. bacon, 2. plátanos, 3. queso"), list)
         TestSupport.expectEqual(DictationFormat.numberedList(list), list)
         TestSupport.expectEqual(DictationFormat.numberedList("Lista de la compra, uno, bacon, dos, plátanos y tres, queso"), list)
+        let long = "Lista, uno, pan, dos, té, tres, sal, cuatro, café, cinco, fruta, seis, agua, siete, leche, ocho, arroz, nueve, ajo, diez, queso, once, uvas y doce, cacao"
+        TestSupport.expectEqual(DictationFormat.listMarkers(DictationFormat.numberedList(long)), Array(1...12))
         let spaced = list.replacingOccurrences(of: ":\n", with: ":\n\n")
         TestSupport.expectEqual(DictationReview.accepted(spaced, for: list, vocabulary: []), spaced)
         TestSupport.expectEqual(DictationReview.accepted("16:30", for: "¿Qué hora es?", vocabulary: []), nil)
@@ -81,6 +83,11 @@ enum LocalCohereTests {
         TestSupport.expectEqual(DictationFormat.standaloneAmount("Debo quince euros"), nil)
         for (spoken, formatted) in [
             ("Primero, pan, segundo, leche, tercero, queso, cuarto, fruta", "1. Pan\n2. Leche\n3. Queso\n4. Fruta"),
+            ("Cuatro y cuarto de la tarde", "16:15"), ("Cuatro de la tarde", "16:00"),
+            ("Cuatro y media", "4:30"), ("Doce y media del mediodía", "12:30"),
+            ("De diez de la mañana a dos de la tarde", "De 10:00 a 14:00"),
+            ("Treinta y un euros", "31 €"), ("El treinta y un por ciento", "El 31 %"),
+            ("Treinta y un euros con cincuenta", "31,50 €"), ("Son mil euros", "Son 1.000 €"),
             ("Cuatro y media de la tarde", "16:30"), ("Veintiún euros", "21 €"),
             ("De cuatro y media a seis y media de la tarde", "De 16:30 a 18:30"),
             ("Veinticinco euros con cincuenta", "25,50 €"), ("Diez euros y quince por ciento", "10 € y 15 %"),

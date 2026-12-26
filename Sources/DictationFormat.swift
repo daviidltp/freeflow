@@ -2,9 +2,14 @@ import Foundation
 
 /// Formato en texto plano para Limpio. Si faltan señales de enumeración, conservar la frase.
 enum DictationFormat {
-    private static let numbers = ["uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez"]
+    private static let numbers: [String] = {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "es_ES")
+        formatter.numberStyle = .spellOut
+        return (1...100).map { formatter.string(from: NSNumber(value: $0)) ?? String($0) }
+    }()
     private static let marker = try! NSRegularExpression(
-        pattern: #"(?i)(?:^|[,;:.]\h+(?:y\h+)?|\h+y\h+)("# + numbers.joined(separator: "|") + #"|[1-9]\d?)([,.:)])\h+"#
+        pattern: #"(?i)(?:^|[,;:.]\h+(?:y\h+)?|\h+y\h+)("# + numbers.joined(separator: "|") + #"|[1-9]\d*)([,.:)])\h+"#
     )
     private static let heading = try! NSRegularExpression(
         pattern: #"(?i)^(?:lista\b|pasos\b|tareas\b|pendientes\b|puntos\b|.{1,60}\b(?:cosas|motivos|pasos|tareas|puntos)$)"#
@@ -17,11 +22,12 @@ enum DictationFormat {
         for (suffix, symbol) in [(" euros", "€"), (" euro", "€"), (" por ciento", "%")] where phrase.hasSuffix(suffix) {
             let spoken = String(phrase.dropLast(suffix.count))
                 .replacingOccurrences(of: "veintiún", with: "veintiuno")
+                .replacingOccurrences(of: #"\bun$"#, with: "uno", options: .regularExpression)
             let formatter = NumberFormatter()
             formatter.locale = Locale(identifier: "es_ES")
             formatter.numberStyle = .spellOut
-            guard let value = formatter.number(from: spoken == "un" ? "uno" : spoken),
-                  formatter.string(from: value) == (spoken == "un" ? "uno" : spoken) else { return nil }
+            guard let value = formatter.number(from: spoken),
+                  formatter.string(from: value) == spoken else { return nil }
             return "\(value) \(symbol)"
         }
         return nil
@@ -55,17 +61,29 @@ enum DictationFormat {
         for token in ordered {
             let parts = token.split(separator: ":")
             guard let first = parts.first, let n = Int(first), (0...999_999).contains(n) else { continue }
-            if parts.count == 2, n < 24, parts[1] == "30" {
+            if parts.count == 2, n < 24, let minute = Int(parts[1]), (0..<60).contains(minute) {
                 let hour = (n + 11) % 12 + 1
                 guard let name = hour == 1 ? "una" : formatter.string(from: NSNumber(value: hour)) else { continue }
-                let period = n >= 12 ? "(?:tarde|noche)" : "(?:mañana|madrugada)"
+                let minutes: String
+                switch minute {
+                case 0: minutes = "(?: en punto)?"
+                case 15: minutes = " y (?:cuarto|quince)"
+                case 30: minutes = " y (?:media|treinta)"
+                default: minutes = " y " + numbers[minute - 1]
+                }
+                let period = n == 12 ? "del mediodía|de la tarde" :
+                    (n >= 12 ? "de la (?:tarde|noche)" : "de la (?:mañana|madrugada)")
+                let suffix = n > 12 ? "(?: (?:\(period))|(?= a ))" : "(?: (?:\(period)))?"
                 result = result.replacingOccurrences(
-                    of: "\\b" + name + " y media de la " + period + "\\b",
+                    of: "\\b" + name + minutes + suffix + "\\b",
                     with: String(token), options: .regularExpression
                 )
             } else if parts.count == 1, let spoken = formatter.string(from: NSNumber(value: n)) {
                 var names = [spoken]
-                if n == 21 { names.append("veintiún") }
+                if spoken.hasSuffix("uno") {
+                    names.append(spoken.replacingOccurrences(of: "veintiuno", with: "veintiún")
+                        .replacingOccurrences(of: #"\buno$"#, with: "un", options: .regularExpression))
+                }
                 if markers.contains(n), (1...ordinals.count).contains(n) { names.append(ordinals[n - 1]) }
                 result = result.replacingOccurrences(
                     of: "\\b(?:" + names.joined(separator: "|") + ")\\b", with: String(n), options: .regularExpression
