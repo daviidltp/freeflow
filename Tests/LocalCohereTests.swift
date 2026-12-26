@@ -286,7 +286,8 @@ enum LocalCohereTests {
         await dictate(speech(7.0) + silence(0.2), to: spelled)
         try? await Task.sleep(nanoseconds: 50_000_000)
         await dictate(speech(1.2), to: spelled)
-        TestSupport.expectEqual(try? await spelled.finish(), "ana@budky.app")
+        let address = try? await spelled.finish()
+        TestSupport.expectEqual(address, "ana@budky.app")
 
         // Hablando sin parar, cada petición sigue siendo corta y no se pierde ni se repite nada.
         let long = SampleCounts()
