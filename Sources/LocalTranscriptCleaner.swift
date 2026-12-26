@@ -13,8 +13,13 @@ enum LocalTranscriptCleaner {
     ]
 
     private static let fillerRegex = try! NSRegularExpression(
-        pattern: #"(?i)(^|[\s,.;¿¡])(?:e+h+m*|e+m+|m{2,}|u+h+m*)\b[,.…]*(?=\s|$)"#,
+        pattern: #"(?i)(^|[\s,.;¿¡])(?:e+h+m*|e+m+|(?<![0-9] )m{2,}|u+h+m*)\b[,.…]*(?=\s|$)"#,
         options: []
+    )
+
+    /// Solo con coma o puntos suspensivos detrás: sin ellos puede ser una palabra («das ist eh egal»).
+    private static let punctuatedFillerRegex = try! NSRegularExpression(
+        pattern: #"(?i)(^|[.?!]\s+|[\s,;¿¡])(?:e+h+m*|(?<![0-9] )m{2,}|u+h+m*)(?:,|…|\.{3})[ \t]*((?-i:[¿¡]?[a-záéíóúüñ](?!\p{Lu})))?"#
     )
 
     private static let boundarySplitRegex = try! NSRegularExpression(
@@ -45,10 +50,11 @@ enum LocalTranscriptCleaner {
     )
 
     private static let sentenceStartRegex = try! NSRegularExpression(
-        pattern: #"(^|[.?!]\s+)([a-záéíóúüñ])"#
+        pattern: #"((?:^|[.?!]\s+)[¿¡]?)([a-záéíóúüñ])"#
     )
 
-    static func clean(_ input: String) -> String {
+    /// Con `applyingCorrections: false` solo quita ruido: «el martes, no, el jueves» se queda entero.
+    static func clean(_ input: String, applyingCorrections: Bool = true) -> String {
         var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "" }
 
@@ -77,7 +83,7 @@ enum LocalTranscriptCleaner {
             }
         }
 
-        text = SpokenCorrections.apply(text)
+        if applyingCorrections { text = SpokenCorrections.apply(text) }
 
         // 3. Extensiones dictadas ("agents punto md" -> "agents.md").
         for (regex, template) in spokenExtensionRegexes {
@@ -111,6 +117,16 @@ enum LocalTranscriptCleaner {
         }
 
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Las muletillas que se le escapan al LLM. No toca nada más de lo que ha escrito.
+    static func removePunctuatedFillers(_ input: String) -> String {
+        replaceMatches(in: input, regex: punctuatedFillerRegex) { match, source in
+            let before = Range(match.range(at: 1), in: source).map { String(source[$0]) } ?? ""
+            let next = Range(match.range(at: 2), in: source).map { String(source[$0]) } ?? ""
+            let startsSentence = before.isEmpty || before.contains { ".?!\n".contains($0) }
+            return before + (startsSentence ? next.uppercased() : next)
+        }
     }
 
     /// Une cortes falsos que aparecen en pausas entre trozos ("O sea. Noto" -> "O sea, noto",
