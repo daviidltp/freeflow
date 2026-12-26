@@ -161,17 +161,17 @@ enum SpokenCorrections {
     private static let word = #"[\p{L}\p{N}]+"#
     private static let marker = #"(?:no,? )?(?:perd[oó]n|mejor dicho|rectifico)"#
     private static let article = "(?:el|la|los|las|un|una)"
-    private static let opener = "(?:el|la|los|las|un|una|a|al|de|del|en|con|por|para)"
+    private static let opener = "(?:(?:a|de|en|con|por|para) )?\(article)|al|del|a|de|en|con|por|para"
     /// Hasta 6 palabras seguidas, sin signos en medio ni repetir aquellas por las que se empieza.
     private static let rest = #"(?: (?!\1\b)[\p{L}\p{N}%€$-]+){1,6}"#
 
     private static let rules: [(NSRegularExpression, String)] = [
-        // "la práctica seis, perdón, la práctica siete".
-        (#"\b(\#(opener) \#(word))\#(rest)(?:[,.]|\.{3}|…) \#(marker),? (?=\1 )"#, ""),
-        // "el martes, perdón, el jueves" y "el martes, no, el jueves"; no "el de ayer, no, el de hoy sí".
-        (#"(?<=[\p{L}\p{N}] )(\#(article)) (?!de |que |verdad)\#(word), (?:no|perd[oó]n|no,? perd[oó]n), (?=\1 (?!de |que )\#(word)(?! s[ií]\b))"#, ""),
+        // "la práctica seis, perdón, la práctica siete": se repite también el nombre.
+        (#"\b((?:\#(opener)) (?!\#(article)\b)\#(word))\#(rest)(?:[,.]|\.{3}|…) \#(marker),? (?=\1 )"#, ""),
+        // "el martes, no, el jueves": una palabra por otra, y ahí acaba la frase.
+        (#"(?<=[\p{L}\p{N}] )(\#(opener)) (?!\#(article)\b)\#(word), (?:no|perd[oó]n|no,? perd[oó]n), (?=\1 \#(word)(?:[.,;:?!]|$))"#, ""),
         // "a la que se corrige, a la que se escribe, perdón".
-        (#"\b(\#(word) \#(word))\#(rest), (?:o sea, )?(\1\#(rest)), \#(marker)(?=[.,;:?!]|$)"#, "$2"),
+        (#"\b(\#(word) \#(word) \#(word))\#(rest), (?:o sea, )?(\1\#(rest)), \#(marker)(?=[.,;:?!]|$)"#, "$2"),
         // "la velocidad de... Bueno, a la que": arranque en falso.
         (#"\b(?:de|a|en|con|por|para)(?:\.{3}|…) (?:bueno|o sea),? (?=(?:al|del|(?:a|de|en|con|por|para) \#(article)) que )"#, ""),
     ].map { (try! NSRegularExpression(pattern: $0.0, options: .caseInsensitive), $0.1) }

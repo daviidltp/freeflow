@@ -129,7 +129,7 @@ enum VocabularyMatcher {
     }
 
     private static func isSentenceStart(_ position: String.Index, in text: String) -> Bool {
-        text[..<position].last { !$0.isWhitespace || $0.isNewline }.map { ".?!¿¡:«\"\n".contains($0) } ?? true
+        text[..<position].last { !$0.isWhitespace || $0.isNewline }.map { $0.isNewline || ".…?!¿¡:«“\"".contains($0) } ?? true
     }
 
     // MARK: - Fonética y alineamiento

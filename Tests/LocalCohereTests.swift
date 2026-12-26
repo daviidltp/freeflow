@@ -97,8 +97,8 @@ enum LocalCohereTests {
         // Frases normales que se parecen a una corrección: no se pierde nada.
         for sentence in [
             "Me gusta la verde, no la azul.", "El de ayer, no, el de hoy sí.",
-            "No pude ir a clase. Perdón, a ver si mañana voy.", "Es lo que pienso, es lo que siempre digo.",
-            "Necesito el coche, quiero decir, el metro no llega.", "Depende de... Bueno, a mí me da igual.",
+            "Te llamo por la tarde. Perdón, por la mañana no puedo.", "Me vale el lunes, no, el martes no puedo.",
+            "No he podido ir, no he tenido tiempo, perdón.", "Depende de... Bueno, a mí me da igual.",
         ] {
             TestSupport.expectEqual(LocalTranscriptCleaner.clean(sentence), sentence)
         }
@@ -158,7 +158,7 @@ enum LocalCohereTests {
             "Abre T3 Code y revisa Budky y lo de Cutmax."
         )
         // Lo que solo se parece un poco se queda como está.
-        let unrelated = "Un juego como Kahoot. Para Todos, activa T3 Core y usa Cortex. Codecs de vídeo."
+        let unrelated = "Dile a Claudia que hay un juego como Kahoot. Para Todos, activa T3 Core y usa Cortex. Codecs de vídeo."
         TestSupport.expectEqual(VocabularyMatcher.apply(to: unrelated, vocabulary: vocab), unrelated)
     }
 
@@ -181,7 +181,7 @@ enum LocalCohereTests {
             LocalTextFinisher.finish("Compra pan, punto y aparte, llama a Marta.", style: .formal),
             "Compra pan.\nLlama a Marta."
         )
-        for sentence in ["Me mola el salto de línea.", "Me mola el \"punto y aparte\".", "Déjalo sin salto de línea."] {
+        for sentence in ["Me mola el salto de línea.", "Me mola el \"punto y aparte\".", "Eso es punto y aparte."] {
             TestSupport.expectEqual(LocalTextFinisher.finish(sentence, style: .formal), sentence)
         }
         TestSupport.expectEqual(
