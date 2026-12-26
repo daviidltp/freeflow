@@ -14,7 +14,7 @@ Primera versión para Mac de este fork con instalador: firmada y notarizada por 
 
 ### Novedades
 
-- **Dictado en el Mac:** con Cohere Transcribe 2, la voz se transcribe en tu Mac mientras hablas y no sale de él. Hay que descargar el modelo aparte (1,4 GB) y necesita macOS 14 o superior.
+- **Dictado en el Mac:** con Cohere Transcribe 2, la voz se transcribe en tu Mac mientras hablas y no sale de él. De momento es para avanzados: FreeFlow no descarga el modelo (1,4 GB), hay que ponerlo a mano en `~/Library/Application Support/FreeFlow/Models`. Necesita macOS 14 o superior.
 - **Repaso con IA:** Groq puede repasar el texto con tu diccionario. Recibe solo el texto, nunca el audio, y si tarda más de un segundo se pega la limpieza del Mac.
 - **Panel de estilo:** eliges de formal a casual y de tal cual a limpio moviendo un punto, para cada tipo de app.
 - **Isla con ondas grandes:** un aspecto nuevo que sigue tu voz.
