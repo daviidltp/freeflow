@@ -55,7 +55,7 @@ extension NSScreen {
 // MARK: - Island metrics
 
 /// Medidas de la isla flotante (alineadas con Wispr Flow): pill compacto de 30 pt de alto,
-/// borde fino gris oscuro, 10 barras blancas de 2 pt y botones circulares de 18 pt en manos libres.
+/// borde fino gris oscuro y 10 barras blancas de 2 pt.
 enum WisprIsland {
     static let barCount = 10
     static let barWidth: CGFloat = 2
@@ -65,7 +65,6 @@ enum WisprIsland {
     static let bottomMargin: CGFloat = 10
     /// Hueco del panel entre su borde y la isla, para que quepa la sombra de la onda grande.
     static let stagePadding: CGFloat = 10
-    static let buttonSize: CGFloat = 18
     static let border = WisprPalette.vast900
     /// Azul de la onda mientras se procesa (reservado para estilos que lo usen).
     static let processingBlue = Color(.sRGB, red: 0.56, green: 0.72, blue: 1.0, opacity: 1)
@@ -128,7 +127,9 @@ final class RecordingOverlayManager {
     private var panelAcceptsMouse: Bool {
         switch overlayState.phase {
         case .idle, .updateAvailable: return true
-        case .recording: return overlayState.recordingTriggerMode == .toggle
+        case .recording:
+            // Solo la onda grande tiene botones; las demás dejan pasar los clics.
+            return overlayState.recordingTriggerMode == .toggle && IslandChipStyle.current == .waves
         default: return false
         }
     }
@@ -592,9 +593,8 @@ final class RecordingOverlayManager {
                 if overlayState.showsRecordingTimer && overlayState.isCommandMode { width += 8 }
                 return width
             }
-            // Estilo clásico (Wispr Flow): 73 pt en hold-to-talk, 102 pt en manos libres (con botones X y Stop).
-            let showsButtons = overlayState.phase == .recording && overlayState.recordingTriggerMode == .toggle
-            var width: CGFloat = showsButtons ? 102 : 73
+            // Estilo clásico: solo la onda, igual al mantener la tecla que en manos libres.
+            var width: CGFloat = 73
             if overlayState.phase == .recording {
                 if overlayState.showsRecordingTimer { width += 38 }
                 if overlayState.isCommandMode { width += 20 }
@@ -775,11 +775,6 @@ struct WisprIslandView: View {
 
     private var isIdle: Bool { state.phase == .idle }
 
-    /// En modo manos libres (toggle) mostramos los dos botones circulares (cancelar y parar), como en Wispr Flow.
-    private var showsButtons: Bool {
-        state.phase == .recording && state.recordingTriggerMode == .toggle && !showsDotScope
-    }
-
     /// Grabando o procesando, la isla es justo la placa de puntos, sin margen.
     @AppStorage(IslandChipStyle.storageKey) private var chipStyleRaw = IslandChipStyle.classic.rawValue
 
@@ -845,7 +840,6 @@ struct WisprIslandView: View {
 
     private var pillInnerPadding: CGFloat {
         if isIdle { return 0 }
-        if showsButtons { return 6 }
         if state.phase == .transcribing { return 11 }
         return 14
     }
@@ -1008,10 +1002,7 @@ struct WisprIslandView: View {
                 IslandSpinner()
             }
         case .recording:
-            IslandStack(isVertical: isVerticalLayout, spacing: showsButtons ? 7 : 6) {
-                if showsButtons {
-                    IslandCancelButton(action: onCancelButtonPressed)
-                }
+            IslandStack(isVertical: isVerticalLayout, spacing: 6) {
                 if state.isCommandMode {
                     Image(systemName: "pencil")
                         .font(.system(size: 11, weight: .semibold))
@@ -1023,9 +1014,6 @@ struct WisprIslandView: View {
                 }
                 IslandWaveformView(levels: state.levelHistory, isVertical: isVerticalLayout)
                     .frame(maxWidth: isVerticalLayout ? nil : .infinity, maxHeight: isVerticalLayout ? .infinity : nil)
-                if showsButtons {
-                    IslandStopButton(action: onStopButtonPressed)
-                }
             }
         }
     }
@@ -1059,40 +1047,6 @@ private struct IslandMiniWaveformIcon: View {
                     .frame(width: isVertical ? h : 2, height: isVertical ? 2 : h)
             }
         }
-    }
-}
-
-/// Botón circular de cancelar (18 pt, gris oscuro con × blanca) del modo manos libres.
-private struct IslandCancelButton: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "xmark")
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(.white.opacity(0.9))
-                .frame(width: WisprIsland.buttonSize, height: WisprIsland.buttonSize)
-                .background(Circle().fill(Color.white.opacity(0.18)))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Cancel dictation")
-    }
-}
-
-/// Botón circular de parar (18 pt, círculo blanco con cuadrado rojo redondeado) del modo manos libres.
-private struct IslandStopButton: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                .fill(WisprPalette.red)
-                .frame(width: 6.5, height: 6.5)
-                .frame(width: WisprIsland.buttonSize, height: WisprIsland.buttonSize)
-                .background(Circle().fill(Color.white))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Stop dictation")
     }
 }
 
