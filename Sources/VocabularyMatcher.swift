@@ -131,11 +131,16 @@ enum VocabularyMatcher {
     /// Si algo de lo dicho suena, aunque sea de lejos, como el término. Más laxo que la corrección
     /// automática: sirve para descartar un nombre que nadie ha pronunciado.
     static func isHeard(_ term: String, in text: String) -> Bool {
-        let codes = tokenize(text).map { phoneticCode($0.raw) }
+        let codes = tokenize(text).map { blurred(phoneticCode($0.raw)) }
         let sound = blurred(phoneticCode(term))
-        return (1...(term.split(separator: " ").count + 1)).contains { length in
+        let words = term.split(separator: " ")
+        // El final también tiene que sonar: "Whisper lo" se parece a "Wispr Flow" solo por el principio.
+        let ending = words.count > 1 ? blurred(phoneticCode(String(words[words.count - 1]))) : ""
+        return (1...(words.count + 1)).contains { length in
             codes.indices.dropLast(length - 1).contains { start in
-                sequenceSimilarity(blurred(codes[start..<(start + length)].joined()), sound) > 0.70
+                let heard = collapsed(codes[start..<(start + length)].joined())
+                return sequenceSimilarity(heard, sound) > 0.70
+                    && (ending.isEmpty || sequenceSimilarity(String(heard.suffix(ending.count)), ending) >= 0.60)
             }
         }
     }

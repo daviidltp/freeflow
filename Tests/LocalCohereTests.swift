@@ -72,8 +72,17 @@ enum LocalCohereTests {
         TestSupport.expectEqual(short, "Pregúntale a Claude.")
         let swapped = await review("Compáralo con los ajustes de Super Whisper.", answer: "Compáralo con los ajustes de Wispr Flow.")
         TestSupport.expect(swapped == nil, "a dictionary name nobody said must not appear")
-        let similar = await review("Abre Super Whisper ahora mismo.", answer: "Abre OpenWhispr ahora mismo.")
-        TestSupport.expect(similar == nil, "a similar dictionary name nobody said must not appear")
+        for (text, answer) in [
+            ("Abre Super Whisper ahora mismo.", "Abre OpenWhispr ahora mismo."),
+            ("Super Whisper lo hace mejor.", "Wispr Flow lo hace mejor."),
+            ("Me gusta Super Whisper, lo uso mucho.", "Me gusta Wispr Flow, lo uso mucho."),
+            ("En Super Whisper los ajustes son distintos.", "En Wispr Flow los ajustes son distintos."),
+        ] {
+            let similar = await review(text, answer: answer)
+            TestSupport.expect(similar == nil, "a similar dictionary name nobody said must not appear")
+        }
+        let heard = await review("Con Whisper Flou lo hago mejor.", answer: "Con Wispr Flow lo hago mejor.")
+        TestSupport.expectEqual(heard, "Con Wispr Flow lo hago mejor.")
         let inside = await review("Dame tres, no, cuatro libros.", answer: "Dame cuatro libros.")
         TestSupport.expectEqual(inside, "Dame cuatro libros.")
         for answer in ["Son las seis.", "En Japón son las seis de la tarde, ocho horas más que aquí."] {
