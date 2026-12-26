@@ -135,7 +135,7 @@ enum VocabularyMatcher {
         let sound = blurred(phoneticCode(term))
         return (1...(term.split(separator: " ").count + 1)).contains { length in
             codes.indices.dropLast(length - 1).contains { start in
-                sequenceSimilarity(blurred(codes[start..<(start + length)].joined()), sound) >= 0.70
+                sequenceSimilarity(blurred(codes[start..<(start + length)].joined()), sound) > 0.70
             }
         }
     }
