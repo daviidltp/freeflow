@@ -2828,14 +2828,21 @@ final class AppState: ObservableObject, @unchecked Sendable {
         _ heard: String, style: WritingStyle, cleanup: CleanupLevel
     ) -> (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String) {
         let vocabulary = VocabularyMatcher.parseTerms(from: customVocabulary)
-        // «Tal cual» no cambia una palabra por otra que suene parecido: solo escribe bien las del
-        // diccionario que ya tienen las mismas letras.
+        // El diccionario va después de limpiar, para reconocer «Super, eh, whisper» y para que nada
+        // toque lo que ponen las sustituciones del usuario. «Tal cual» no cambia una palabra por
+        // otra que suene parecido: solo escribe bien las que ya tienen las mismas letras.
         let spelled = cleanup == .verbatim
-            ? VocabularyMatcher.mergeAndNormalizeCasing(heard, terms: vocabulary)
-            : VocabularyMatcher.apply(to: heard, vocabulary: customVocabulary)
-        let text = LocalTextFinisher.finish(
-            heard: VocabularyReplacements.applyStored(spelled), style: style, cleanup: cleanup, vocabulary: vocabulary
-        )
+            ? VocabularyMatcher.mergeAndNormalizeCasing(
+                heard.trimmingCharacters(in: .whitespacesAndNewlines), terms: vocabulary
+            )
+            : VocabularyMatcher.apply(
+                to: LocalTranscriptCleaner.clean(heard, applyingCorrections: cleanup == .clean),
+                vocabulary: customVocabulary
+            )
+        let replaced = VocabularyReplacements.applyStored(spelled)
+        let text = cleanup == .clean
+            ? LocalTextFinisher.finish(replaced, style: style, vocabulary: vocabulary)
+            : LocalTextFinisher.apply(style, to: replaced, vocabulary: vocabulary)
         return cleanup == .verbatim
             ? (text, .preservedExactWording, "")
             : (text, .postProcessingSucceeded, "Model: local-clean\n\n[LocalClean]\nCleaned on-device without LLM call.")
