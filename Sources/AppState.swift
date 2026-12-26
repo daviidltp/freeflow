@@ -3864,12 +3864,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         contextCaptureTask = Task { [weak self] in
             guard let self else { return nil }
-            // La pantalla solo le sirve al LLM.
+            // La pantalla solo le sirve al LLM: con «Sin IA» no se captura.
             let context = await self.contextService.collectContext { app, bundle, window in
                 guard isDictation, let choice = self.localStyleChoice(
                     appName: app, bundleIdentifier: bundle, windowTitle: window
                 ) else { return true }
-                return !isCohere && choice.cleanup == .clean
+                return !isCohere && !self.preserveExactWording && choice.cleanup == .clean
             }
             await MainActor.run {
                 self.capturedContext = context
