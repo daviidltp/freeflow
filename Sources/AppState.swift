@@ -1343,6 +1343,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         Task {
             do {
                 let rawTranscript: String
+                var heardLocally: String?
                 let cloudFailure: String?
                 let localFailure: String?
                 if self.transcriptionEngine == .cohere {
@@ -1351,15 +1352,21 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     let cohereResult = try await LocalEngineCloudFallback.transcribe(
                         cloudAvailable: cloudService != nil,
                         local: {
-                            let text = try await LocalCohereEngine.shared.transcribe(fileURL: audioURL, language: lang)
-                            let cleaned = LocalTranscriptCleaner.clean(text)
-                            return VocabularyMatcher.apply(to: cleaned, vocabulary: capturedCustomVocabulary)
+                            try await LocalCohereEngine.shared.transcribe(fileURL: audioURL, language: lang)
                         },
                         cloud: {
                             try await cloudService!.transcribe(fileURL: audioURL)
                         }
                     )
-                    rawTranscript = cohereResult.text
+                    if cohereResult.localFailure == nil {
+                        heardLocally = cohereResult.text
+                        rawTranscript = VocabularyMatcher.apply(
+                            to: LocalTranscriptCleaner.clean(cohereResult.text),
+                            vocabulary: capturedCustomVocabulary
+                        )
+                    } else {
+                        rawTranscript = cohereResult.text
+                    }
                     cloudFailure = nil
                     localFailure = cohereResult.localFailure
                 } else {
@@ -1376,9 +1383,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     cloudFailure = transcriptResult.cloudFailure
                     localFailure = nil
                 }
-                let parsedTranscript = Self.parseTranscriptCommands(
-                    from: rawTranscript,
-                    pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
+                let parsedTranscript = self.parsedTranscript(
+                    rawTranscript,
+                    heardLocally: heardLocally,
+                    cleanup: self.styleChoice(
+                        appName: item.contextAppName,
+                        bundleIdentifier: item.contextBundleIdentifier,
+                        windowTitle: item.contextWindowTitle
+                    ).cleanup
                 )
 
                 let finalTranscript: String
@@ -2757,18 +2769,76 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Estilo que el Mac sabe aplicar solo, o `nil` si hace falta el LLM.
-    private func localWritingStyle(appName: String?, bundleIdentifier: String?, windowTitle: String?) -> WritingStyle? {
+    /// Lo elegido en el panel de Estilo para la app donde se dicta.
+    private func styleChoice(
+        appName: String?, bundleIdentifier: String?, windowTitle: String?
+    ) -> (style: WritingStyle, cleanup: CleanupLevel) {
         let store = WritingStyleStore.shared
-        let style = store.style(for: store.group(
-            appName: appName, bundleIdentifier: bundleIdentifier, windowTitle: windowTitle
-        ))
+        let group = store.group(appName: appName, bundleIdentifier: bundleIdentifier, windowTitle: windowTitle)
+        return (store.style(for: group), store.cleanup(for: group))
+    }
+
+    private var isTranslatingOutput: Bool {
+        !outputLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Lo que el Mac sabe hacer solo, o `nil` si hace falta el LLM.
+    private func localStyleChoice(
+        appName: String?, bundleIdentifier: String?, windowTitle: String?
+    ) -> (style: WritingStyle, cleanup: CleanupLevel)? {
+        let choice = styleChoice(appName: appName, bundleIdentifier: bundleIdentifier, windowTitle: windowTitle)
+        guard choice.cleanup == .clean else { return isTranslatingOutput ? nil : choice }
         return CohereCleanupRouter.canBypassLLM(
             outputLanguage: outputLanguage,
             customSystemPrompt: customSystemPrompt,
-            style: style,
-            customStyleInstruction: store.customInstruction(for: style)
-        ) ? style : nil
+            style: choice.style,
+            customStyleInstruction: WritingStyleStore.shared.customInstruction(for: choice.style)
+        ) ? choice : nil
+    }
+
+    /// Pone el estilo a lo que devuelve el LLM y quita las muletillas que deje. Si hay una instrucción
+    /// propia, ya lo ha hecho él.
+    private func applyingStyle(_ text: String, context: AppContext) -> String {
+        let style = styleChoice(
+            appName: context.appName, bundleIdentifier: context.bundleIdentifier, windowTitle: context.windowTitle
+        ).style
+        guard WritingStyleStore.shared.customInstruction(for: style).isEmpty else { return text }
+        let text = LocalTranscriptCleaner.removePunctuatedFillers(text)
+        return LocalTextFinisher.apply(style, to: text, vocabulary: VocabularyMatcher.parseTerms(from: customVocabulary))
+    }
+
+    /// El texto de Cohere llega ya limpio, salvo que el panel pida tocarlo menos: entonces se
+    /// parte de lo que oyó. Las macros se buscan siempre en el limpio.
+    private func parsedTranscript(
+        _ cleaned: String, heardLocally: String?, cleanup: CleanupLevel
+    ) -> TranscriptCommandParsingResult {
+        let parsed = Self.parseTranscriptCommands(
+            from: cleaned, pressEnterCommandEnabled: isPressEnterVoiceCommandEnabled
+        )
+        guard let heardLocally, cleanup != .clean,
+              findMatchingMacro(for: parsed.transcript.trimmingCharacters(in: .whitespacesAndNewlines)) == nil
+        else { return parsed }
+        return Self.parseTranscriptCommands(
+            from: heardLocally, pressEnterCommandEnabled: isPressEnterVoiceCommandEnabled
+        )
+    }
+
+    /// Termina en el Mac, sin IA, lo que ha oído el modelo de voz.
+    private func finishHeard(
+        _ heard: String, style: WritingStyle, cleanup: CleanupLevel
+    ) -> (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String) {
+        let vocabulary = VocabularyMatcher.parseTerms(from: customVocabulary)
+        // «Tal cual» no cambia una palabra por otra que suene parecido: solo escribe bien las del
+        // diccionario que ya tienen las mismas letras.
+        let spelled = cleanup == .verbatim
+            ? VocabularyMatcher.mergeAndNormalizeCasing(heard, terms: vocabulary)
+            : VocabularyMatcher.apply(to: heard, vocabulary: customVocabulary)
+        let text = LocalTextFinisher.finish(
+            heard: VocabularyReplacements.applyStored(spelled), style: style, cleanup: cleanup, vocabulary: vocabulary
+        )
+        return cleanup == .verbatim
+            ? (text, .preservedExactWording, "")
+            : (text, .postProcessingSucceeded, "Model: local-clean\n\n[LocalClean]\nCleaned on-device without LLM call.")
     }
 
     /// Texto final de un dictado de Cohere, o `nil` si hace falta la limpieza completa del LLM. No
@@ -2781,21 +2851,24 @@ final class AppState: ObservableObject, @unchecked Sendable {
         windowTitle: String?,
         reviewer: PostProcessingService
     ) async -> (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)? {
-        guard !preserveExactWording,
-              case .dictation = intent,
+        guard case .dictation = intent,
               !transcript.isEmpty,
               findMatchingMacro(for: transcript) == nil,
-              let style = localWritingStyle(
+              let choice = localStyleChoice(
                   appName: appName, bundleIdentifier: bundleIdentifier, windowTitle: windowTitle
               ) else { return nil }
+        guard choice.cleanup == .clean else {
+            return finishHeard(transcript, style: choice.style, cleanup: choice.cleanup)
+        }
         let vocabulary = VocabularyMatcher.parseTerms(from: customVocabulary)
         let local = LocalTextFinisher.applySpokenBreaks(VocabularyReplacements.applyStored(transcript))
         var reviewed: (text: String, model: String)?
-        if DictationReview.isEnabled, local.split(whereSeparator: \.isWhitespace).count >= DictationReview.minimumWords {
+        if !preserveExactWording, DictationReview.isEnabled,
+           local.split(whereSeparator: \.isWhitespace).count >= DictationReview.minimumWords {
             reviewed = await reviewer.review(local, vocabulary: vocabulary)
         }
         return (
-            LocalTextFinisher.finish(reviewed?.text ?? local, style: style, vocabulary: vocabulary),
+            LocalTextFinisher.finish(reviewed?.text ?? local, style: choice.style, vocabulary: vocabulary),
             .postProcessingSucceeded,
             reviewed.map { "Model: \($0.model)\n\n[Repaso con IA]\n\(local)" }
                 ?? "Model: local-clean\n\n[LocalClean]\nCohere Transcribe 2 local transcript cleaned on-device without LLM call."
@@ -2845,28 +2918,27 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return (macro.payload, .voiceMacro(command: macro.command), "")
         }
 
-        // Preserve-exact-wording mode. Two sub-cases so translation
-        // stays honored:
-        //
-        //   1. No Output Language set — skip the LLM entirely and
-        //      return the raw transcript verbatim.
-        //   2. Output Language IS set — route through a stripped-down
-        //      translate-only prompt. The user asked for another
-        //      language; silently dropping translation defeats their
-        //      settings. The translate-only path preserves filler,
-        //      informal wording, and profanity 1:1 while still hitting
-        //      the target language.
-        if preserveExactWording {
-            let targetLanguage = outputLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
-            if targetLanguage.isEmpty {
-                return (VocabularyReplacements.applyStored(trimmedRawTranscript), .preservedExactWording, "")
-            }
+        // Sin IA, o cuando el panel de Estilo pide tocar poco el texto, no hace falta el LLM. Con
+        // traducción sí: se traduce palabra por palabra en vez de perderla sin avisar.
+        let choice = styleChoice(
+            appName: context.appName, bundleIdentifier: context.bundleIdentifier, windowTitle: context.windowTitle
+        )
+        let targetLanguage = outputLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+        if targetLanguage.isEmpty, preserveExactWording || choice.cleanup != .clean {
+            return finishHeard(trimmedRawTranscript, style: choice.style, cleanup: choice.cleanup)
+        }
+        if preserveExactWording || choice.cleanup == .verbatim {
             do {
                 let result = try await postProcessingService.translateVerbatim(
                     transcript: trimmedRawTranscript,
                     targetLanguage: targetLanguage
                 )
-                return (result.transcript, .preservedExactWordingTranslated, result.prompt)
+                let vocabulary = VocabularyMatcher.parseTerms(from: customVocabulary)
+                return (
+                    LocalTextFinisher.apply(choice.style, to: result.transcript, vocabulary: vocabulary),
+                    .preservedExactWordingTranslated,
+                    result.prompt
+                )
             } catch {
                 os_log(.error, log: recordingLog,
                        "Verbatim translation failed: %{public}@",
@@ -2889,10 +2961,18 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     windowTitle: context.windowTitle
                 )
             )
-            return (VocabularyReplacements.applyStored(result.transcript), .postProcessingSucceeded, result.prompt)
+            return (
+                applyingStyle(VocabularyReplacements.applyStored(result.transcript), context: context),
+                .postProcessingSucceeded,
+                result.prompt
+            )
         } catch {
             os_log(.error, log: recordingLog, "Post-processing failed: %{public}@", error.localizedDescription)
-            return (VocabularyReplacements.applyStored(trimmedRawTranscript), .postProcessingFailedFallback, "")
+            return (
+                applyingStyle(VocabularyReplacements.applyStored(trimmedRawTranscript), context: context),
+                .postProcessingFailedFallback,
+                ""
+            )
         }
     }
 
@@ -3138,6 +3218,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     }
                     var usedDeepgramStream = false
                     var usedCohereLocal = false
+                    var heardLocally: String?
                     let rawTranscript: String
                     let cloudFailure: String?
                     let localFailure: String?
@@ -3167,6 +3248,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         localFailure = cohereResult.localFailure
                         if cohereResult.localFailure == nil {
                             usedCohereLocal = true
+                            heardLocally = cohereResult.text
                             let cleanedLocal = LocalTranscriptCleaner.clean(cohereResult.text)
                             rawTranscript = VocabularyMatcher.apply(
                                 to: cleanedLocal,
@@ -3202,7 +3284,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     }
                     let transcribedLocally = cloudFailure != nil
                     let timingTranscribed = ContinuousClock.now
-                    let parsedTranscript = Self.parseTranscriptCommands(
+                    let cleanedTranscript = Self.parseTranscriptCommands(
                         from: rawTranscript,
                         pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
                     )
@@ -3211,7 +3293,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     // post-processing runs. If anything after this throws or focus
                     // shifts mid-paste, the Paste Again shortcut still has the raw
                     // text instead of the previous dictation's stale value.
-                    let bootstrapTranscript = parsedTranscript.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let bootstrapTranscript = cleanedTranscript.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !bootstrapTranscript.isEmpty {
                         await MainActor.run { [weak self] in
                             self?.lastTranscript = bootstrapTranscript
@@ -3224,12 +3306,22 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     await MainActor.run { [weak self] in
                         self?.debugStatusMessage = "Running post-processing"
                     }
+                    let cleanup = self.styleChoice(
+                        appName: appContext.appName,
+                        bundleIdentifier: appContext.bundleIdentifier,
+                        windowTitle: appContext.windowTitle
+                    ).cleanup
+                    let isDictation = if case .dictation = sessionIntent { true } else { false }
+                    let parsedTranscript = self.parsedTranscript(
+                        rawTranscript, heardLocally: isDictation ? heardLocally : nil, cleanup: cleanup
+                    )
                     let result: (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)
                     let assisted: Bool
                     let trimmedParsedTranscript = parsedTranscript.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
                     let canUseLiveSpeculativeResolution: Bool = {
                         guard usedDeepgramStream,
                               !self.preserveExactWording,
+                              cleanup == .clean,
                               case .dictation = sessionIntent,
                               self.outputLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                               !trimmedParsedTranscript.isEmpty,
@@ -3250,7 +3342,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         assistCleanup.cancel()
                         assisted = false
                         result = local
-                    } else if let assistTranscript = await assistText.value,
+                    } else if cleanup == .clean, let assistTranscript = await assistText.value,
                        TranscriptWords.same(assistTranscript, rawTranscript),
                        let assistResult = await assistCleanup.value {
                         result = assistResult
@@ -3300,7 +3392,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
                                     }
                                 )
                                 result = (
-                                    VocabularyReplacements.applyStored(resolution.result.transcript),
+                                    self.applyingStyle(
+                                        VocabularyReplacements.applyStored(resolution.result.transcript), context: appContext
+                                    ),
                                     .postProcessingSucceeded,
                                     resolution.result.prompt
                                 )
@@ -3308,11 +3402,19 @@ final class AppState: ObservableObject, @unchecked Sendable {
                                 throw CancellationError()
                             } catch {
                                 os_log(.error, log: recordingLog, "Post-processing failed: %{public}@", error.localizedDescription)
-                                result = (VocabularyReplacements.applyStored(trimmedParsedTranscript), .postProcessingFailedFallback, "")
+                                result = (
+                                    self.applyingStyle(
+                                        VocabularyReplacements.applyStored(trimmedParsedTranscript), context: appContext
+                                    ),
+                                    .postProcessingFailedFallback,
+                                    ""
+                                )
                             }
                         } else if canSkipCleanShortTail(trimmedParsedTranscript) {
                             result = (
-                                VocabularyReplacements.applyStored(trimmedParsedTranscript),
+                                self.applyingStyle(
+                                    VocabularyReplacements.applyStored(trimmedParsedTranscript), context: appContext
+                                ),
                                 .postProcessingSucceeded,
                                 "Model: fast-path\n\n[FastPath]\nClean short Deepgram stream bypassed redundant LLM call."
                             )
@@ -3605,9 +3707,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
             }
             let contextBridge: LiveSessionContextBridge?
             let cleaner: LiveSpeculativeCleaner?
+            let startContext = fallbackContextAtStop()
+            let styleChoiceAtStart = styleChoice(
+                appName: startContext.appName,
+                bundleIdentifier: startContext.bundleIdentifier,
+                windowTitle: startContext.windowTitle
+            )
             if liveSpeculativeCleanupEnabled,
                case .dictation = currentSessionIntent,
                !preserveExactWording,
+               styleChoiceAtStart.cleanup == .clean,
                outputLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                CleanupTokenBudget.hasRoomForExtraCleanup() {
@@ -3619,7 +3728,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     preferredFallbackModel: postProcessingFallbackModel,
                     instructionExecutionGuardEnabled: instructionExecutionGuardEnabled
                 )
-                let fallbackCtx = fallbackContextAtStop()
+                let fallbackCtx = startContext
                 let vocab = customVocabulary
                 let sysPrompt = customSystemPrompt
                 let dictLang = Self.dictationLanguageName(for: transcriptionLanguage)
@@ -3749,18 +3858,18 @@ final class AppState: ObservableObject, @unchecked Sendable {
         lastContextScreenshotDataURL = nil
         lastContextScreenshotStatus = "Collecting screenshot..."
 
-        let isLocalDictation: Bool
-        if transcriptionEngine == .cohere, case .dictation = currentSessionIntent {
-            isLocalDictation = true
-        } else {
-            isLocalDictation = false
-        }
+        let isDictation: Bool
+        if case .dictation = currentSessionIntent { isDictation = true } else { isDictation = false }
+        let isCohere = transcriptionEngine == .cohere
 
         contextCaptureTask = Task { [weak self] in
             guard let self else { return nil }
+            // La pantalla solo le sirve al LLM.
             let context = await self.contextService.collectContext { app, bundle, window in
-                !isLocalDictation
-                    || self.localWritingStyle(appName: app, bundleIdentifier: bundle, windowTitle: window) == nil
+                guard isDictation, let choice = self.localStyleChoice(
+                    appName: app, bundleIdentifier: bundle, windowTitle: window
+                ) else { return true }
+                return !isCohere && choice.cleanup == .clean
             }
             await MainActor.run {
                 self.capturedContext = context

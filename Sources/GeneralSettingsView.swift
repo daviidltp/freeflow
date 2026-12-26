@@ -320,7 +320,7 @@ private struct DictationSettingsPage: View {
         if appState.activeCleanupModel != nil {
             return "El texto se envía a \(DictationModels.providerName(for: configuration.baseURL))."
         }
-        return appState.transcriptionEngine == .cohere ? "Las muletillas se quitan en tu Mac." : "Se pega lo que se ha oído."
+        return "El texto se limpia en tu Mac, según elijas en Estilo."
     }
 
     // MARK: Idiomas

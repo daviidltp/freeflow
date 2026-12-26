@@ -17,6 +17,11 @@ enum LocalTranscriptCleaner {
         options: []
     )
 
+    /// Solo con signo detrás: sin él puede ser una palabra («das ist eh egal»).
+    private static let punctuatedFillerRegex = try! NSRegularExpression(
+        pattern: #"(?i)(^|[\s,.;¿¡])(?:e+h+m*|m{2,}|u+h+m*)[,.…]+(?:[ \t]+|$)"#
+    )
+
     private static let boundarySplitRegex = try! NSRegularExpression(
         pattern: #"\b(o sea|o|y|que|de|a|en|con|pero|porque|si)\.\s+([A-ZÁÉÍÓÚÑ])"#,
         options: [.caseInsensitive]
@@ -45,10 +50,11 @@ enum LocalTranscriptCleaner {
     )
 
     private static let sentenceStartRegex = try! NSRegularExpression(
-        pattern: #"(^|[.?!]\s+)([a-záéíóúüñ])"#
+        pattern: #"((?:^|[.?!]\s+)[¿¡]?)([a-záéíóúüñ])"#
     )
 
-    static func clean(_ input: String) -> String {
+    /// Con `applyingCorrections: false` solo quita ruido: «el martes, no, el jueves» se queda entero.
+    static func clean(_ input: String, applyingCorrections: Bool = true) -> String {
         var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "" }
 
@@ -77,7 +83,7 @@ enum LocalTranscriptCleaner {
             }
         }
 
-        text = SpokenCorrections.apply(text)
+        if applyingCorrections { text = SpokenCorrections.apply(text) }
 
         // 3. Extensiones dictadas ("agents punto md" -> "agents.md").
         for (regex, template) in spokenExtensionRegexes {
@@ -102,15 +108,26 @@ enum LocalTranscriptCleaner {
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // 4. Restaura mayúscula al inicio de frase si se quitó una muletilla delante.
-        text = replaceMatches(in: text, regex: sentenceStartRegex) { match, source in
+        return capitalizingSentences(text).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Las muletillas que se le escapan al LLM. No toca nada más de lo que ha escrito.
+    static func removePunctuatedFillers(_ input: String) -> String {
+        let range = NSRange(input.startIndex..., in: input)
+        guard punctuatedFillerRegex.firstMatch(in: input, range: range) != nil else { return input }
+        return capitalizingSentences(
+            punctuatedFillerRegex.stringByReplacingMatches(in: input, range: range, withTemplate: "$1")
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func capitalizingSentences(_ input: String) -> String {
+        replaceMatches(in: input, regex: sentenceStartRegex) { match, source in
             guard let prefixRange = Range(match.range(at: 1), in: source),
                   let letterRange = Range(match.range(at: 2), in: source) else {
                 return ""
             }
             return String(source[prefixRange]) + String(source[letterRange]).uppercased()
         }
-
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Une cortes falsos que aparecen en pausas entre trozos ("O sea. Noto" -> "O sea, noto",

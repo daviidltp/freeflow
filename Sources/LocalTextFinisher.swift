@@ -27,6 +27,26 @@ enum LocalTextFinisher {
         return apply(style, to: text, vocabulary: vocabulary)
     }
 
+    /// Texto final sin IA para el punto elegido en el panel de Estilo, a partir de lo que ha oído
+    /// el modelo de voz. También saca los ejemplos del panel.
+    static func finish(
+        heard: String,
+        style: WritingStyle,
+        cleanup: CleanupLevel,
+        vocabulary: [String] = []
+    ) -> String {
+        switch cleanup {
+        case .verbatim:
+            return apply(style, to: heard.trimmingCharacters(in: .whitespacesAndNewlines), vocabulary: vocabulary)
+        case .noFillers:
+            return finish(
+                LocalTranscriptCleaner.clean(heard, applyingCorrections: false), style: style, vocabulary: vocabulary
+            )
+        case .clean:
+            return finish(LocalTranscriptCleaner.clean(heard), style: style, vocabulary: vocabulary)
+        }
+    }
+
     static func applySpokenBreaks(_ input: String) -> String {
         let range = NSRange(input.startIndex..., in: input)
         guard spokenBreakRegex.firstMatch(in: input, range: range) != nil else { return input }
