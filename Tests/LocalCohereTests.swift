@@ -83,6 +83,9 @@ enum LocalCohereTests {
         )
         // Énfasis de dos palabras: no es tartamudeo.
         TestSupport.expectEqual(LocalTranscriptCleaner.clean("Que sí, que sí, que ya lo sé."), "Que sí, que sí, que ya lo sé.")
+        TestSupport.expectEqual(
+            LocalTranscriptCleaner.clean("Allí uso maría.lópez@budky.app."), "Allí uso maria.lopez@budky.app."
+        )
         // Correcciones dichas en voz alta.
         for (said, meant) in [
             ("Explícame la práctica seis, perdón, la práctica siete.", "Explícame la práctica siete."),
@@ -270,6 +273,20 @@ enum LocalCohereTests {
         await dictate(speech(1.0), to: extended)
         _ = try? await extended.finish()
         TestSupport.expect((endings.values.last ?? .max) <= 5 * rate, "releasing must not redo the whole window")
+
+        // Un correo es una sola palabra larga: si la unión cae dentro, no sale dos veces.
+        let email = SampleCounts()
+        let spelled = CohereLiveTranscriber(language: "es") { samples, _ in
+            email.append(samples.count)
+            let seconds = Double(samples.count) / Double(rate)
+            // El audio siempre acaba dentro del correo, que empezó en el segundo 3.
+            let start = email.values.count < 2 ? 3 : max(0, 3 - (8.4 - seconds))
+            return [TimedWord(text: start > 0 ? "ana@budky.app" : "budky.app", start: start, end: seconds)]
+        }
+        await dictate(speech(7.0) + silence(0.2), to: spelled)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        await dictate(speech(1.2), to: spelled)
+        TestSupport.expectEqual(try? await spelled.finish(), "ana@budky.app")
 
         // Hablando sin parar, cada petición sigue siendo corta y no se pierde ni se repite nada.
         let long = SampleCounts()

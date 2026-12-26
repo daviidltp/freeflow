@@ -304,6 +304,16 @@ final class CohereLiveTranscriber: @unchecked Sendable {
         let start = quietestFrame(in: earliest..<latest)
         // Se unen en el silencio más claro de lo repetido, lejos de los dos bordes.
         let cut = quietestFrame(in: (start + 40)..<(draft.endFrame - 20))
+        // Un correo o una web es una sola palabra de varios segundos. Si la unión cae dentro, sale
+        // repetida o a medias: se vuelve a transcribir entera.
+        if let long = draft.words.first(where: {
+            $0.end - $0.start > 1 && $0.start < Self.seconds(cut) && $0.end > Self.seconds(cut)
+        }) {
+            let first = Int(long.start * Double(Self.sampleRate / Self.frameSamples))
+            guard first - 25 > windowStart else { return wholeWindow }
+            let start = quietestFrame(in: max(windowStart, first - 100)..<(first - 25))
+            return Request(startFrame: start, base: draft.words, cut: long.start)
+        }
         return Request(startFrame: start, base: draft.words, cut: Self.seconds(cut))
     }
 

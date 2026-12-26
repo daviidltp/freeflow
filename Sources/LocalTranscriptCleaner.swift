@@ -38,6 +38,8 @@ enum LocalTranscriptCleaner {
         pattern: #"\s+([,.;:?!])"#
     )
 
+    private static let emailRegex = try! NSRegularExpression(pattern: #"[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+"#)
+
     private static let multiSpaceRegex = try! NSRegularExpression(
         pattern: #"[ \t]{2,}"#
     )
@@ -84,6 +86,11 @@ enum LocalTranscriptCleaner {
                 range: NSRange(text.startIndex..., in: text),
                 withTemplate: template
             )
+        }
+
+        // Los correos nunca llevan tildes ("david.lópez@..." -> "david.lopez@...").
+        text = replaceMatches(in: text, regex: emailRegex) { match, source in
+            Range(match.range, in: source).map { source[$0].folding(options: .diacriticInsensitive, locale: nil) } ?? ""
         }
 
         text = collapseSpaces(text)
