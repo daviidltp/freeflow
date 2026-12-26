@@ -753,7 +753,22 @@ private struct AppSettingsPage: View {
         }
 
         SettingsGroup {
-            SettingsRow("Versión \(version)", icon: "info.circle") { EmptyView() }
+            SettingsSwitchRow(
+                "Buscar actualizaciones automáticamente",
+                icon: "arrow.triangle.2.circlepath",
+                recommended: RecommendedSettings.autoCheckUpdates,
+                isOn: Binding(
+                    get: { updateManager.autoCheckEnabled },
+                    set: { updateManager.autoCheckEnabled = $0 }
+                )
+            )
+            SettingsRowDivider()
+            SettingsRow("Versión \(version)", icon: "info.circle") {
+                Button(updateManager.isChecking ? "Buscando…" : "Buscar ahora") {
+                    Task { await updateManager.checkForUpdates(userInitiated: true) }
+                }
+                .disabled(updateManager.isChecking || updateManager.updateStatus != .idle)
+            }
             if updateManager.updateAvailable {
                 SettingsRowDivider()
                 updateRow

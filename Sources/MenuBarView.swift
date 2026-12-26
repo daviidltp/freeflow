@@ -363,6 +363,11 @@ struct MenuBarView: View {
                 NotificationCenter.default.post(name: .showSettings, object: nil)
             }
 
+            Button(updateManager.isChecking ? "Buscando actualizaciones…" : "Buscar actualizaciones") {
+                Task { await updateManager.checkForUpdates(userInitiated: true) }
+            }
+            .disabled(updateManager.isChecking || updateManager.updateStatus != .idle)
+
             if updateManager.updateAvailable {
                 Divider()
 

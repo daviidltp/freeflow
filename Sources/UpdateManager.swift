@@ -142,6 +142,7 @@ final class UpdateManager: ObservableObject {
     @Published var latestRelease: GitHubRelease?
     @Published var latestReleaseVersion: String = ""
     @Published var latestReleaseDate: String = ""
+    @Published var isChecking = false
     @Published var downloadProgress: Double?
     @Published var updateStatus: UpdateStatus = .idle
     @Published var lastCheckDate: Date? {
@@ -149,6 +150,14 @@ final class UpdateManager: ObservableObject {
             if let date = lastCheckDate {
                 UserDefaults.standard.set(date, forKey: "updateLastCheckDate")
             }
+        }
+    }
+
+    var autoCheckEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: "updateAutoCheckEnabled") as? Bool ?? true }
+        set {
+            objectWillChange.send()
+            UserDefaults.standard.set(newValue, forKey: "updateAutoCheckEnabled")
         }
     }
 
@@ -186,7 +195,7 @@ final class UpdateManager: ObservableObject {
             guard let self else { return }
             Task { @MainActor in
                 if self.shouldAutoCheck() {
-                    await self.checkForUpdates()
+                    await self.checkForUpdates(userInitiated: false)
                 }
             }
         }
@@ -197,7 +206,7 @@ final class UpdateManager: ObservableObject {
             guard let self else { return }
             Task { @MainActor in
                 if self.shouldAutoCheck() {
-                    await self.checkForUpdates()
+                    await self.checkForUpdates(userInitiated: false)
                 }
             }
         }
@@ -207,6 +216,7 @@ final class UpdateManager: ObservableObject {
     }
 
     private func shouldAutoCheck() -> Bool {
+        guard autoCheckEnabled else { return false }
         guard let lastCheck = lastCheckDate else { return true }
         return Date().timeIntervalSince(lastCheck) > checkIntervalSeconds
     }
@@ -214,12 +224,16 @@ final class UpdateManager: ObservableObject {
     // MARK: - Check for Updates
 
     @MainActor
-    private func checkForUpdates() async {
+    func checkForUpdates(userInitiated: Bool) async {
+        guard !isChecking, updateStatus == .idle else { return }
         let currentBuildTag = Bundle.main.infoDictionary?["FreeFlowBuildTag"] as? String
         let currentVersionString = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
 
-        // Las compiladas en local no llevan etiqueta: no se actualizan solas.
-        guard let currentBuildTag else { return }
+        // Las compiladas en local no llevan etiqueta: solo se mira si lo pides.
+        guard userInitiated || currentBuildTag != nil else { return }
+
+        isChecking = true
+        defer { isChecking = false }
 
         do {
             var request = URLRequest(url: releasesURL)
@@ -228,29 +242,30 @@ final class UpdateManager: ObservableObject {
 
             let (data, response) = try await URLSession.shared.data(for: request)
 
-            guard let httpResponse = response as? HTTPURLResponse else { return }
-
-            // 404 means no releases exist yet
-            if httpResponse.statusCode == 404 {
-                lastCheckDate = Date()
-                clearAvailableUpdate()
+            guard let httpResponse = response as? HTTPURLResponse else {
+                if userInitiated { showErrorAlert("GitHub no responde.") }
                 return
             }
 
-            guard (200..<300).contains(httpResponse.statusCode) else { return }
+            guard (200..<300).contains(httpResponse.statusCode) else {
+                if userInitiated { showErrorAlert("GitHub ha respondido con un error \(httpResponse.statusCode).") }
+                return
+            }
 
             let decoder = JSONDecoder()
             let releases = try decoder.decode([GitHubRelease].self, from: data)
             lastCheckDate = Date()
 
             guard let currentVersion = SemanticVersion(currentVersionString) else {
-                updateAvailable = false
+                clearAvailableUpdate()
+                if userInitiated { showErrorAlert("No se reconoce la versión instalada.") }
                 return
             }
 
             let semanticReleases = releaseCandidates(from: releases)
             guard let latestSemanticRelease = semanticReleases.last else {
                 clearAvailableUpdate()
+                if userInitiated { showUpToDateAlert() }
                 return
             }
 
@@ -266,11 +281,20 @@ final class UpdateManager: ObservableObject {
             // If this is the same or an older semantic version, no update is available.
             if release.tagName == currentBuildTag {
                 updateAvailable = false
+                if userInitiated { showUpToDateAlert() }
                 return
             }
 
             if latestVersion <= currentVersion {
                 updateAvailable = false
+                if userInitiated { showUpToDateAlert() }
+                return
+            }
+
+            // Si lo has pedido tú, se ofrece aunque sea recién publicada o la hubieras saltado.
+            if userInitiated {
+                updateAvailable = true
+                showUpdateAlert()
                 return
             }
 
@@ -289,6 +313,7 @@ final class UpdateManager: ObservableObject {
             updateAvailable = true
         } catch {
             // Sin conexión o con una respuesta rara se vuelve a mirar dentro de una hora.
+            if userInitiated { showErrorAlert(error.localizedDescription) }
         }
     }
 
@@ -402,6 +427,10 @@ final class UpdateManager: ObservableObject {
         alert.messageText = "Hay una versión nueva"
         let versionText = latestReleaseVersion.isEmpty ? release.tagName : "v\(latestReleaseVersion)"
         alert.informativeText = "\(AppName.displayName) \(versionText) es del \(latestReleaseDate)."
+        if let date = releasePublishedDate(from: release.publishedAt),
+           Date().timeIntervalSince(date) < stabilityBufferDays * 86400 {
+            alert.informativeText += " Acaba de publicarse. Puedes esperar unos días antes de actualizar."
+        }
         alert.alertStyle = .informational
         alert.icon = NSApp.applicationIconImage
         alert.addButton(withTitle: "Actualizar")
@@ -424,6 +453,24 @@ final class UpdateManager: ObservableObject {
         default:
             break
         }
+    }
+
+    private func showUpToDateAlert() {
+        showNotice("Tienes la última versión", "\(AppName.displayName) está al día.", style: .informational)
+    }
+
+    private func showErrorAlert(_ message: String) {
+        showNotice("No se ha podido buscar actualizaciones", message, style: .warning)
+    }
+
+    private func showNotice(_ title: String, _ message: String, style: NSAlert.Style) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = style
+        alert.icon = NSApp.applicationIconImage
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     func showReleaseNotes() {

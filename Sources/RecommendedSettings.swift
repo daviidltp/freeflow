@@ -43,6 +43,7 @@ enum RecommendedSettings {
     }
 
     // Aplicación
+    static let autoCheckUpdates = false
     static let showsMenuBarIcon = true
     static let hidesDockIcon = DockIconPreference.defaultHidden
 
