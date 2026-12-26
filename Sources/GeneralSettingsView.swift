@@ -437,12 +437,18 @@ private struct IslandSettingsPage: View {
     var body: some View {
         SettingsGroup {
             SettingsRow("Aspecto", icon: "waveform.path") {
-                SettingsMenu(style == .dots ? Self.label(for: theme) : "Clásico") {
-                    SettingsMenuItem("Clásico", isSelected: style == .classic) { style = .classic }
-                    ForEach(IslandThemePreference.allCases) { option in
-                        SettingsMenuItem(Self.label(for: option), isSelected: style == .dots && theme == option) {
-                            theme = option
-                            style = .dots
+                SettingsMenu(Self.label(for: style)) {
+                    ForEach(IslandChipStyle.allCases) { option in
+                        SettingsMenuItem(Self.label(for: option), isSelected: style == option) { style = option }
+                    }
+                }
+            }
+            if style != .classic {
+                SettingsRowDivider()
+                SettingsRow("Tema", icon: "circle.lefthalf.filled") {
+                    SettingsMenu(Self.label(for: theme)) {
+                        ForEach(IslandThemePreference.allCases) { option in
+                            SettingsMenuItem(Self.label(for: option), isSelected: theme == option) { theme = option }
                         }
                     }
                 }
@@ -471,12 +477,19 @@ private struct IslandSettingsPage: View {
         }
     }
 
-    /// El tema solo cambia los puntos, así que va dentro del aspecto.
+    private static func label(for style: IslandChipStyle) -> String {
+        switch style {
+        case .classic: return "Clásico"
+        case .dots: return "Puntos"
+        case .waves: return "Ondas grandes"
+        }
+    }
+
     private static func label(for theme: IslandThemePreference) -> String {
         switch theme {
-        case .system: return "Puntos"
-        case .light: return "Puntos claros"
-        case .dark: return "Puntos oscuros"
+        case .system: return "El del Mac"
+        case .light: return "Claro"
+        case .dark: return "Oscuro"
         }
     }
 
@@ -526,7 +539,7 @@ private struct ShortcutSettingsPage: View {
                     Section("Con tu atajo y otra tecla") {
                         ForEach(CommandModeManualModifier.allCases) { modifier in
                             SettingsMenuItem(
-                                Self.spanish(modifier.title),
+                                ShortcutNames.spanish(modifier.title),
                                 isSelected: appState.isCommandModeEnabled && appState.commandModeStyle == .manual
                                     && appState.commandModeManualModifier == modifier
                             ) {
@@ -554,7 +567,7 @@ private struct ShortcutSettingsPage: View {
         SettingsRow(title, icon: icon, detail: detail) {
             if capturingRole == role {
                 HStack(spacing: 10) {
-                    Text(capture.binding.map { Self.spanish($0.displayName) } ?? "Pulsa el atajo…")
+                    Text(capture.binding.map { ShortcutNames.spanish($0.displayName) } ?? "Pulsa el atajo…")
                         .font(WisprFonts.figtree(14, weight: .semibold))
                         .foregroundStyle(capture.binding == nil ? WisprPalette.mutedForeground : WisprPalette.foreground)
                     Button("Cancelar", action: stopCapture)
@@ -562,15 +575,15 @@ private struct ShortcutSettingsPage: View {
                         .disabled(capture.binding == nil)
                 }
             } else {
-                SettingsMenu(Self.spanish(selection.displayName)) {
+                SettingsMenu(ShortcutNames.spanish(selection.displayName)) {
                     SettingsMenuItem("Desactivado", isSelected: selection.isDisabled) { select(.disabled, for: role) }
                     ForEach(ShortcutPreset.allCases) { preset in
-                        SettingsMenuItem(Self.spanish(preset.title), isSelected: selection == preset.binding) {
+                        SettingsMenuItem(ShortcutNames.spanish(preset.title), isSelected: selection == preset.binding) {
                             select(preset.binding, for: role)
                         }
                     }
                     if let saved = appState.savedCustomShortcut(for: role) {
-                        SettingsMenuItem(Self.spanish(saved.displayName), isSelected: selection == saved) {
+                        SettingsMenuItem(ShortcutNames.spanish(saved.displayName), isSelected: selection == saved) {
                             select(saved, for: role)
                         }
                     }
@@ -614,22 +627,8 @@ private struct ShortcutSettingsPage: View {
         guard appState.isCommandModeEnabled else { return "Desactivado" }
         switch appState.commandModeStyle {
         case .automatic: return "Con tu atajo"
-        case .manual: return "Con tu atajo + \(Self.spanish(appState.commandModeManualModifier.title))"
+        case .manual: return "Con tu atajo + \(ShortcutNames.spanish(appState.commandModeManualModifier.title))"
         }
-    }
-
-    /// Los nombres de tecla se guardan en inglés; aquí solo se traducen para verlos.
-    private static func spanish(_ name: String) -> String {
-        [
-            ("Disabled", "Desactivado"),
-            ("Right Cmd", "Cmd derecha"),
-            ("Right Ctrl", "Ctrl derecha"),
-            ("Right Option", "Opción derecha"),
-            ("Right Shift", "Mayús derecha"),
-            ("Option", "Opción"),
-            ("Shift", "Mayús"),
-            ("Space", "Espacio"),
-        ].reduce(name) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
     }
 }
 

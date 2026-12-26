@@ -877,6 +877,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
         overlayManager.idleShortcutLabel = { [weak self] in
             self?.holdShortcut.displayName ?? "fn"
         }
+        overlayManager.stopShortcutLabel = { [weak self] mode in
+            ShortcutNames.spanish((mode == .toggle ? self?.toggleShortcut : self?.holdShortcut)?.displayName ?? "Fn")
+        }
         overlayManager.onUpdateOverlayPressed = { [weak self] in
             DispatchQueue.main.async {
                 self?.handleUpdateOverlayPressed()
@@ -2511,6 +2514,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     }
                     let dotScope = self.overlayManager.dotScope
                     self.audioRecorder.setRMSHandler { rms in dotScope.setRMS(rms) }
+                    let waves = self.overlayManager.waves
+                    if IslandChipStyle.current == .waves {
+                        self.audioRecorder.setWaveHandler { samples, rate, gain in
+                            waves.push(samples, sampleRate: rate, gain: gain)
+                        }
+                    } else {
+                        self.audioRecorder.setWaveHandler(nil)
+                    }
                     self.audioLevelCancellable = self.audioRecorder.$audioLevel
                         .receive(on: DispatchQueue.main)
                         .sink { [weak self] level in

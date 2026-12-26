@@ -23,6 +23,9 @@ final class RecordingOverlayState: ObservableObject {
     @Published var shortcutLabel = "fn"
     /// Simulación del indicador de puntos; vive aquí para que siga entre grabar y procesar.
     let dotScope = DotScopeSimulation()
+    let waves = IslandWaveModel()
+    /// Tecla que para el dictado en curso.
+    @Published var stopShortcutLabel = "fn"
     /// La transcripción ha terminado y se está reproduciendo la animación de cierre.
     @Published var isFinishing = false
 }
@@ -60,6 +63,8 @@ enum WisprIsland {
     static let maxBarHeight: CGFloat = 12
     static let minBarHeight: CGFloat = 2
     static let bottomMargin: CGFloat = 10
+    /// Hueco del panel entre su borde y la isla, para que quepa la sombra de la onda grande.
+    static let stagePadding: CGFloat = 10
     static let buttonSize: CGFloat = 18
     static let border = WisprPalette.vast900
     /// Azul de la onda mientras se procesa (reservado para estilos que lo usen).
@@ -87,6 +92,7 @@ final class RecordingOverlayManager {
     var onCancelButtonPressed: (() -> Void)?
     var onUpdateOverlayPressed: (() -> Void)?
     var onIdleDictatePressed: (() -> Void)?
+    var stopShortcutLabel: (RecordingTriggerMode) -> String = { _ in "fn" }
     var idleShortcutLabel: () -> String = { "fn" } {
         didSet { overlayState.shortcutLabel = idleShortcutLabel() }
     }
@@ -134,6 +140,7 @@ final class RecordingOverlayManager {
             self.cancelFinishing()
             self.lockedOverlayWidth = nil
             self.overlayState.recordingTriggerMode = mode
+            self.overlayState.stopShortcutLabel = self.stopShortcutLabel(mode)
             self.overlayState.isCommandMode = isCommandMode
             self.overlayState.recordingStartedAt = nil
             self.overlayState.phase = .initializing
@@ -152,6 +159,7 @@ final class RecordingOverlayManager {
             self.cancelFinishing()
             self.lockedOverlayWidth = nil
             self.overlayState.recordingTriggerMode = mode
+            self.overlayState.stopShortcutLabel = self.stopShortcutLabel(mode)
             self.overlayState.isCommandMode = isCommandMode
             self.beginRecordingTimer(startedAt: startedAt, showsRecordingTimer: showsRecordingTimer)
             self.overlayState.phase = .recording
@@ -170,6 +178,7 @@ final class RecordingOverlayManager {
             self.cancelFinishing()
             self.lockedOverlayWidth = nil
             self.overlayState.recordingTriggerMode = mode
+            self.overlayState.stopShortcutLabel = self.stopShortcutLabel(mode)
             self.overlayState.isCommandMode = isCommandMode
             self.beginRecordingTimer(startedAt: startedAt, showsRecordingTimer: showsRecordingTimer)
             self.overlayState.dotScope.restart()
@@ -185,6 +194,7 @@ final class RecordingOverlayManager {
 
     private func resetLevels() {
         overlayState.dotScope.restart()
+        overlayState.waves.reset(listening: true)
         overlayState.audioLevel = 0
         overlayState.levelHistory = Array(repeating: 0, count: WisprIsland.barCount)
     }
@@ -192,6 +202,7 @@ final class RecordingOverlayManager {
     func setRecordingTriggerMode(_ mode: RecordingTriggerMode, animated: Bool) {
         DispatchQueue.main.async {
             self.overlayState.recordingTriggerMode = mode
+            self.overlayState.stopShortcutLabel = self.stopShortcutLabel(mode)
             self.applyLayout(animated: animated)
         }
     }
@@ -218,6 +229,7 @@ final class RecordingOverlayManager {
             // Al procesar, la isla se ajusta a su contenido (onda corta + spinner)
             // en vez de conservar el largo que tenía grabando con botones y cronómetro.
             self.lockedOverlayWidth = nil
+            self.overlayState.waves.reset(listening: false)
             self.overlayState.phase = .transcribing
             self.showOverlayPanel(animated: true)
         }
@@ -290,6 +302,8 @@ final class RecordingOverlayManager {
 
     /// La simulación del indicador de puntos, para pasarle el volumen del micro.
     var dotScope: DotScopeSimulation { overlayState.dotScope }
+    /// La onda grande, para pasarle el sonido del micro.
+    var waves: IslandWaveModel { overlayState.waves }
 
     func dismiss() {
         DispatchQueue.main.async { [weak self] in
@@ -343,7 +357,7 @@ final class RecordingOverlayManager {
 
     private func makePanel() -> NSPanel {
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 110),
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 160),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -445,14 +459,14 @@ final class RecordingOverlayManager {
     /// Medidas del escenario transparente donde vive la isla. Tiene tamaño fijo por anclaje:
     /// la forma se anima dentro de él, así el panel nunca cambia de tamaño mientras se abre o cierra.
     private func stageSize(for anchor: IslandAnchor) -> CGSize {
-        anchor.isVertical ? CGSize(width: 480, height: 300) : CGSize(width: 480, height: 110)
+        anchor.isVertical ? CGSize(width: 480, height: 300) : CGSize(width: 480, height: 160)
     }
 
     private func stageFrame(on screen: NSScreen) -> NSRect {
         let anchor = IslandAnchor.current
         let visible = screen.visibleFrame
         let size = stageSize(for: anchor)
-        let inset = WisprIsland.bottomMargin
+        let inset = WisprIsland.bottomMargin - WisprIsland.stagePadding
         if overlayState.isDragging {
             let mouse = NSEvent.mouseLocation
             return NSRect(x: mouse.x - size.width / 2, y: mouse.y - size.height / 2, width: size.width, height: size.height)
@@ -477,6 +491,10 @@ final class RecordingOverlayManager {
             if overlayState.isDragging { return CGSize(width: 44, height: 28) }
             if overlayState.idleHover { return anchor.isVertical ? CGSize(width: 30, height: 50) : CGSize(width: 50, height: 30) }
             return anchor.isVertical ? CGSize(width: 8, height: 40) : CGSize(width: 40, height: 8)
+        case .initializing where IslandChipStyle.current == .waves,
+             .recording where IslandChipStyle.current == .waves,
+             .transcribing where IslandChipStyle.current == .waves:
+            return IslandWaves.size
         default:
             // En los laterales la isla se pone en vertical (salvo avisos con texto, que no caben).
             let isTextPhase = overlayState.phase == .feedback || overlayState.phase == .updateAvailable
@@ -492,6 +510,7 @@ final class RecordingOverlayManager {
         if overlayState.isDragging {
             return NSRect(x: stage.midX - shape.width / 2, y: stage.midY - shape.height / 2, width: shape.width, height: shape.height)
         }
+        let stage = stage.insetBy(dx: WisprIsland.stagePadding, dy: WisprIsland.stagePadding)
         switch IslandAnchor.current {
         case .bottom:
             return NSRect(x: stage.midX - shape.width / 2, y: stage.minY, width: shape.width, height: shape.height)
@@ -769,6 +788,14 @@ struct WisprIslandView: View {
             && (state.phase == .recording || state.phase == .transcribing)
     }
 
+    private var showsWaves: Bool {
+        guard IslandChipStyle(rawValue: chipStyleRaw) == .waves else { return false }
+        switch state.phase {
+        case .initializing, .recording, .transcribing: return true
+        default: return false
+        }
+    }
+
     /// Dónde se ancla la forma dentro del panel: pegada al borde del anclaje, para que crezca
     /// hacia dentro de la pantalla y la barrita y el chip compartan el mismo borde.
     private var containerAlignment: Alignment {
@@ -782,7 +809,7 @@ struct WisprIslandView: View {
     }
 
     private var isVerticalLayout: Bool {
-        guard state.anchor.isVertical else { return false }
+        guard state.anchor.isVertical, !showsWaves else { return false }
         switch state.phase {
         case .initializing, .recording, .transcribing: return true
         default: return false
@@ -796,7 +823,7 @@ struct WisprIslandView: View {
             Color.clear
             shape
                 .frame(width: state.shapeSize.width, height: state.shapeSize.height)
-                .contentShape(Capsule())
+                .contentShape(RoundedRectangle(cornerRadius: showsWaves ? IslandWaves.cornerRadius : state.shapeSize.height / 2))
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 4, coordinateSpace: .global)
                         .onChanged { _ in if isIdle { onDragChanged() } }
@@ -809,6 +836,7 @@ struct WisprIslandView: View {
                             .transition(.opacity)
                     }
                 }
+                .padding(state.isDragging ? 0 : WisprIsland.stagePadding)
         }
         .animation(spring, value: state.shapeSize)
         .animation(.easeInOut(duration: 0.2), value: state.phase)
@@ -839,6 +867,8 @@ struct WisprIslandView: View {
     private var shape: some View {
         if showsDotScope {
             dotScopeChip
+        } else if showsWaves {
+            wavesChip
         } else {
             ZStack {
                 Capsule(style: .continuous)
@@ -850,6 +880,22 @@ struct WisprIslandView: View {
                     .transition(.opacity)
             }
         }
+    }
+
+    private var wavesChip: some View {
+        let plate = RoundedRectangle(cornerRadius: IslandWaves.cornerRadius, style: .circular)
+        return IslandWavesChip(
+            state: state,
+            dark: isDarkChip,
+            onStop: onStopButtonPressed,
+            onCancel: onCancelButtonPressed
+        )
+        .frame(width: state.shapeSize.width, height: state.shapeSize.height, alignment: .bottom)
+        .background(plate.fill(isDarkChip ? Color(white: 0.04) : Color(white: 0.914)))
+        .clipShape(plate)
+        .overlay(plate.strokeBorder(isDarkChip ? Color.white.opacity(0.16) : Color.black.opacity(0.22), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.22), radius: 6, y: 3)
+        .transition(.opacity)
     }
 
     private var dotScopeStage: DotScopeStage {
@@ -1136,7 +1182,7 @@ struct IslandDotsView: View {
     }
 }
 
-private struct IslandElapsedTimeView: View {
+struct IslandElapsedTimeView: View {
     let start: ContinuousClock.Instant
 
     var body: some View {

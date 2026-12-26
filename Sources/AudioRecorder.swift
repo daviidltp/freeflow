@@ -199,6 +199,14 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
     func setRMSHandler(_ handler: (@Sendable (Float) -> Void)?) {
         rmsHandlerLock.withLock { $0 = handler.map(RMSHandler.init) }
     }
+
+    /// Recibe el sonido de cada trozo y cuánto subirlo para dibujarlo; solo lo usa la isla de ondas.
+    private struct WaveHandler: Sendable { let call: @Sendable ([Float], Double, Float) -> Void }
+    private let waveHandlerLock = OSAllocatedUnfairLock<WaveHandler?>(initialState: nil)
+
+    func setWaveHandler(_ handler: (@Sendable ([Float], Double, Float) -> Void)?) {
+        waveHandlerLock.withLock { $0 = handler.map(WaveHandler.init) }
+    }
     private let recordingConverterLock = OSAllocatedUnfairLock<AVAudioConverter?>(initialState: nil)
     private let pcm16ConverterLock = OSAllocatedUnfairLock<AVAudioConverter?>(initialState: nil)
     private let recordingTargetFormat: AVAudioFormat = {
@@ -964,10 +972,25 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
             $0.normalizedLevel(forRMS: rms)
         }
 
+        if let handler = waveHandlerLock.withLock({ $0 }) {
+            // El pico de la voz supera varias veces su volumen medio: así las sílabas fuertes llegan arriba.
+            let gain = rms > 0 ? normalizedDisplayLevel / (rms * 1.7) : 0
+            handler.call(monoSamples(of: inputBuffer), inputBuffer.format.sampleRate, gain)
+        }
+
         DispatchQueue.main.async {
             self.audioLevel = normalizedDisplayLevel
         }
         return rms
+    }
+
+    /// El primer canal del trozo, en coma flotante.
+    private func monoSamples(of buffer: AVAudioPCMBuffer) -> [Float] {
+        let frames = Int(buffer.frameLength), stride = buffer.stride
+        if let data = buffer.floatChannelData?[0] { return (0..<frames).map { data[$0 * stride] } }
+        if let data = buffer.int16ChannelData?[0] { return (0..<frames).map { Float(data[$0 * stride]) / 32768 } }
+        if let data = buffer.int32ChannelData?[0] { return (0..<frames).map { Float(data[$0 * stride]) / 2147483648 } }
+        return []
     }
 
     private func rmsLevel(for buffer: AVAudioPCMBuffer) -> Float {
