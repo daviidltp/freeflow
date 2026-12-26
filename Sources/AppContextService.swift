@@ -65,7 +65,6 @@ Prioritize concrete details only from the context: for email, identify recipient
 If details are missing, state uncertainty instead of inventing facts.
 Return only two sentences, no labels, no markdown, no extra commentary.
 """
-    static let defaultContextPromptDate = "2026-02-24"
     static let defaultScreenshotMaxDimension: CGFloat = 1024
 
     private let apiKey: String

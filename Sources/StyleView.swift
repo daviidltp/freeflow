@@ -1,65 +1,60 @@
 import SwiftUI
 import AppKit
 
-/// Pantalla Style: un estilo de escritura por tipo de app, más los prompts avanzados.
+/// Pantalla Estilo: un estilo de escritura por tipo de app.
 struct StyleView: View {
-    private enum Page: Hashable {
-        case group(StyleGroup)
-        case advanced
-    }
-
     @StateObject private var store = WritingStyleStore.shared
-    @State private var page: Page = .group(.personal)
-
-    private var pages: [Page] { StyleGroup.allCases.map { .group($0) } + [.advanced] }
+    @State private var group: StyleGroup = .personal
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 28) {
                 PageHeader("Style")
-                tabBar
+                PageTabBar(StyleGroup.allCases, selection: $group, title: \.title)
             }
             .padding(.horizontal, 40)
             .padding(.top, 36)
 
-            switch page {
-            case .group(let group):
-                ScrollView {
-                    StyleGroupPage(group: group, store: store)
-                        .padding(.horizontal, 40)
-                        .padding(.top, 24)
-                        .padding(.bottom, 40)
-                }
-            case .advanced:
-                PromptsSettingsView(showsHeader: false)
+            ScrollView {
+                StyleGroupPage(group: group, store: store)
+                    .padding(.horizontal, 40)
+                    .padding(.top, 24)
+                    .padding(.bottom, 40)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
+}
 
-    private func title(for page: Page) -> String {
-        switch page {
-        case .group(let group): return group.title
-        case .advanced: return "Advanced"
-        }
+/// Pestañas de una página: texto con subrayado y una línea que ocupa todo el ancho.
+struct PageTabBar<Page: Hashable>: View {
+    let pages: [Page]
+    @Binding var selection: Page
+    let title: (Page) -> String
+
+    init(_ pages: [Page], selection: Binding<Page>, title: @escaping (Page) -> String) {
+        self.pages = pages
+        self._selection = selection
+        self.title = title
     }
 
-    private var tabBar: some View {
+    var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 26) {
-                ForEach(pages, id: \.self) { option in
+                ForEach(pages, id: \.self) { page in
                     Button {
-                        page = option
+                        selection = page
                     } label: {
                         VStack(spacing: 10) {
-                            Text(title(for: option))
-                                .font(WisprFonts.figtree(15, weight: page == option ? .semibold : .medium))
-                                .foregroundStyle(page == option ? WisprPalette.foreground : WisprPalette.mutedForeground)
+                            Text(title(page))
+                                .font(WisprFonts.figtree(15, weight: page == selection ? .semibold : .medium))
+                                .foregroundStyle(page == selection ? WisprPalette.foreground : WisprPalette.mutedForeground)
                             Rectangle()
-                                .fill(page == option ? WisprPalette.foreground : Color.clear)
+                                .fill(page == selection ? WisprPalette.foreground : Color.clear)
                                 .frame(height: 2)
                         }
                         .fixedSize()
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }

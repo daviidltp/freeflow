@@ -61,7 +61,6 @@ Cleanup rules:
 - Email: put a spoken greeting on line 1 + blank line + body, and a spoken closing ("thanks", "best") in its own final paragraph; never invent greetings/closings.
 - Lists: only format as a list when explicitly requested ("bullet list", "lista numerada"), not when "first/second" or "bullet" is ordinary prose.
 """
-    static let defaultSystemPromptDate = "2026-12-25"
     static let commandModeSystemPrompt = """
 You transform highlighted text according to a spoken editing command.
 
