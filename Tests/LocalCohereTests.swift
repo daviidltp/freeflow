@@ -68,8 +68,12 @@ enum LocalCohereTests {
         }
         let better = await review("Dame tres, no, cuatro opciones.", answer: "Dame cuatro opciones.")
         TestSupport.expectEqual(better, "Dame cuatro opciones.")
-        let answered = await review("¿Qué hora es en Japón?", answer: "En Japón son las seis de la tarde, ocho horas más que aquí.")
-        TestSupport.expect(answered == nil, "an answer is not a cleanup")
+        let short = await review("Pregúntale a Claudia", answer: "Pregúntale a Claude.")
+        TestSupport.expectEqual(short, "Pregúntale a Claude.")
+        for answer in ["Son las seis.", "En Japón son las seis de la tarde, ocho horas más que aquí."] {
+            let answered = await review("¿Qué hora es en Japón?", answer: answer)
+            TestSupport.expect(answered == nil, "an answer is not a cleanup")
+        }
         let start = ContinuousClock.now
         let late = await review("Dame tres, no, cuatro opciones.", answer: "Dame cuatro opciones.", delay: 10)
         TestSupport.expect(late == nil && ContinuousClock.now - start < .seconds(3), "a slow review must not block")

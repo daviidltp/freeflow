@@ -7,7 +7,8 @@ enum DictationReview {
     static let storageKey = "dictation_ai_review_enabled"
     /// Los dos modelos que mejor lo hacen en Groq; cada uno tiene su cuota diaria.
     static let models = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
-    static let minimumWords = 4
+    /// Una palabra suelta no da contexto para corregir nada.
+    static let minimumWords = 2
 
     static var isEnabled: Bool { UserDefaults.standard.bool(forKey: storageKey) }
 
@@ -60,7 +61,7 @@ enum DictationReview {
         guard after > 0, after * 5 >= before * 2, after <= before + 3 else { return nil }
         let spoken = Set(words(text)), written = words(cleaned)
         let new = written.filter { !spoken.contains($0) }.count
-        return new <= max(3, written.count / 4) ? cleaned : nil
+        return new <= min(written.count / 2, max(3, written.count / 4)) ? cleaned : nil
     }
 
     private static func words(_ text: String) -> [String] {

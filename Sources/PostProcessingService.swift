@@ -190,6 +190,7 @@ Behavior:
         request.httpMethod = "POST"
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = DictationReview.timeout(for: text)
         var payload: [String: Any] = [
             "model": model, "temperature": 0.0, "messages": DictationReview.messages(for: text, vocabulary: vocabulary),
         ]
