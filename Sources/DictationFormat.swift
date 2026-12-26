@@ -98,7 +98,8 @@ enum DictationFormat {
         guard matches.count >= 2, let first = matches.first else { return input }
         let source = input as NSString
         let title = source.substring(to: first.range.location).trimmingCharacters(in: .whitespaces)
-        let announced = heading.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)) != nil
+        let headingText = title.trimmingCharacters(in: .punctuationCharacters)
+        let announced = heading.firstMatch(in: headingText, range: NSRange(headingText.startIndex..., in: headingText)) != nil
         let separator = source.substring(with: first.range)
         let sentence = title.last.map { ".?!".contains($0) } ?? false
         let separateIntro = sentence || separator.hasPrefix("\n")

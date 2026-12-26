@@ -59,6 +59,10 @@ enum LocalCohereTests {
 
     /// El repaso con IA mejora el texto si llega a tiempo y es fiel; si no, vale el local.
     private static func testDictationFormat() {
+        TestSupport.expectEqual(
+            DictationFormat.numberedList("Tengo dos cosas. Uno, llamar a Juan. Dos, comprar pan."),
+            "Tengo dos cosas.\n\n1. Llamar a Juan.\n2. Comprar pan."
+        )
         let intro = "Estas son las mejoras del taller. Te las voy enumerando, ¿vale?"
         let tail = "Por otra parte, el presupuesto es de 5.000 euros."
         let mixed = intro + " Uno, limpiar la mesa. Dos, revisar la puerta. Tres, pintar. 4. Ventilar.\n\n5. Ahorrar un 30%.\n\n" + tail
