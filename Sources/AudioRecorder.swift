@@ -200,11 +200,11 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         rmsHandlerLock.withLock { $0 = handler.map(RMSHandler.init) }
     }
 
-    /// Recibe el sonido de cada trozo y cuánto subirlo para dibujarlo; solo lo usa la isla de ondas.
-    private struct WaveHandler: Sendable { let call: @Sendable ([Float], Double, Float) -> Void }
+    /// Recibe el sonido de cada trozo; solo lo usa la isla de ondas.
+    private struct WaveHandler: Sendable { let call: @Sendable ([Float], Double) -> Void }
     private let waveHandlerLock = OSAllocatedUnfairLock<WaveHandler?>(initialState: nil)
 
-    func setWaveHandler(_ handler: (@Sendable ([Float], Double, Float) -> Void)?) {
+    func setWaveHandler(_ handler: (@Sendable ([Float], Double) -> Void)?) {
         waveHandlerLock.withLock { $0 = handler.map(WaveHandler.init) }
     }
     private let recordingConverterLock = OSAllocatedUnfairLock<AVAudioConverter?>(initialState: nil)
@@ -973,9 +973,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         }
 
         if let handler = waveHandlerLock.withLock({ $0 }) {
-            // El pico de la voz supera varias veces su volumen medio: así las sílabas fuertes llegan arriba.
-            let gain = rms > 0 ? normalizedDisplayLevel / (rms * 1.7) : 0
-            handler.call(monoSamples(of: inputBuffer), inputBuffer.format.sampleRate, gain)
+            handler.call(monoSamples(of: inputBuffer), inputBuffer.format.sampleRate)
         }
 
         DispatchQueue.main.async {

@@ -19,8 +19,8 @@ enum IslandWaves {
     static let refresh: TimeInterval = 0.1
 }
 
-/// Convierte el sonido del micro en la forma de la onda: el pico de cada uno de los 98 tramos
-/// de la última décima de segundo.
+/// Convierte el sonido del micro en la forma de la onda: 98 puntos repartidos por la última
+/// décima de segundo. Con el pico de cada tramo, en vez de un punto, salen bloques macizos.
 final class IslandWaveModel: Sendable {
     private struct State {
         var pending: [Float] = []
@@ -45,11 +45,10 @@ final class IslandWaveModel: Sendable {
         sink?(Array(repeating: 0, count: IslandWaves.barCount))
     }
 
-    /// `gain` lleva el volumen de cada micro a la misma altura; cambia con cada trozo.
-    func push(_ samples: [Float], sampleRate: Double, gain: Float) {
+    func push(_ samples: [Float], sampleRate: Double) {
         let ready: (bars: [Float], sink: @Sendable ([Float]) -> Void)? = state.withLock { state in
             guard state.isListening, let sink = state.sink else { return nil }
-            state.pending.append(contentsOf: samples.lazy.map { min(1, abs($0) * gain) })
+            state.pending.append(contentsOf: samples)
             guard Double(state.pending.count) >= sampleRate * IslandWaves.refresh else { return nil }
             let bars = Self.bars(state.pending)
             state.pending.removeAll(keepingCapacity: true)
@@ -58,15 +57,14 @@ final class IslandWaveModel: Sendable {
         if let ready { ready.sink(ready.bars) }
     }
 
+    /// La fuerza es fija, medida en Superwhisper con el mismo audio: si se adaptara al volumen,
+    /// hablar flojo se vería igual que hablar fuerte y el ruido de fondo levantaría la onda.
     static func bars(_ samples: [Float]) -> [Float] {
         let count = IslandWaves.barCount
         guard samples.count >= count else { return Array(repeating: 0, count: count) }
         return (0..<count).map { index in
-            let range = (index * samples.count / count)..<((index + 1) * samples.count / count)
-            let peak = samples[range].max() ?? 0
-            // Las seis barras de cada extremo se recogen, para que la onda no se corte de golpe.
-            let edge = min(1, (Float(min(index, count - 1 - index)) + 0.5) / 6)
-            return peak * edge * edge * (3 - 2 * edge)
+            let edge = min(1, (Float(min(index, count - 1 - index)) + 0.5) / 12)
+            return min(1, max(0, abs(samples[index * samples.count / count]) - 0.002) * 50 * edge)
         }
     }
 }

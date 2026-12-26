@@ -2516,8 +2516,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     self.audioRecorder.setRMSHandler { rms in dotScope.setRMS(rms) }
                     let waves = self.overlayManager.waves
                     if IslandChipStyle.current == .waves {
-                        self.audioRecorder.setWaveHandler { samples, rate, gain in
-                            waves.push(samples, sampleRate: rate, gain: gain)
+                        self.audioRecorder.setWaveHandler { samples, rate in
+                            waves.push(samples, sampleRate: rate)
                         }
                     } else {
                         self.audioRecorder.setWaveHandler(nil)
