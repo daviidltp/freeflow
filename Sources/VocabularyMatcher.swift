@@ -2,8 +2,8 @@ import Foundation
 
 /// Aplica el vocabulario personalizado a las transcripciones locales de Cohere en 2 capas:
 /// 1. Uniones y mayúsculas exactas ("super whisper" -> "Superwhisper", "t3 code" -> "T3 Code").
-/// 2. Coincidencia fonética estricta sobre nombres propios capitalizados en mitad de frase
-///    ("Budgie" -> "Budky").
+/// 2. Lo que suena como un término: nombres propios que el modelo escribe a su manera
+///    ("Bootkey" -> "Budky", "Tetris Code" -> "T3 Code").
 enum VocabularyMatcher {
     private struct Token {
         let range: Range<String.Index>
@@ -20,7 +20,7 @@ enum VocabularyMatcher {
         pattern: #"[\p{L}\p{N}][\p{L}\p{N}.\-]*[\p{L}\p{N}]|[\p{L}\p{N}]"#
     )
 
-    private static let properNounMinSimilarity = 0.80
+    private static let properNounMinSimilarity = 0.85
 
     static func parseTerms(from vocabulary: String) -> [String] {
         var seen = Set<String>()
@@ -83,57 +83,44 @@ enum VocabularyMatcher {
         return applyEdits(edits, to: text)
     }
 
-    /// Capa 2: corrige nombres propios capitalizados en mitad de frase ("Budgie" -> "Budky")
-    /// sin tocar palabras comunes ni partes de otros términos.
+    /// Capa 2: corrige lo que suena como un término del diccionario ("Bootkey" -> "Budky",
+    /// "Tetris Code" -> "T3 Code"). Solo mira nombres propios: palabras en mayúscula que no
+    /// abren frase, o que la abren pero suenan igual del todo.
     static func applyProperNounPhonetic(to text: String, terms: [String]) -> String {
         let tokens = tokenize(text)
-        guard !tokens.isEmpty else { return text }
-
-        let vocabSubWords: Set<String> = Set(
-            terms.flatMap { $0.split(whereSeparator: { $0.isWhitespace }).map { normalizedKey(String($0)) } }
-        )
-        let singleWordTerms: [(term: String, phonetic: String)] = terms.compactMap { term in
-            guard !term.contains(" ") else { return nil }
-            let k = normalizedKey(term)
-            guard k.count >= 5 else { return nil }
-            let phon = phoneticCode(term)
-            return phon.isEmpty ? nil : (term, phon)
+        let known = Set(terms.flatMap { [normalizedKey($0)] + $0.split(separator: " ").map { normalizedKey(String($0)) } })
+        let sounds = terms.filter { normalizedKey($0).count >= 5 }.map { term in
+            (term: term, code: phoneticCode(term), words: term.split(separator: " ").count)
         }
-        guard !singleWordTerms.isEmpty else { return text }
-
         var edits: [Edit] = []
-        for token in tokens {
-            guard token.key.count >= 4,
-                  !vocabSubWords.contains(token.key),
-                  let firstChar = token.raw.first,
-                  firstChar.isUppercase else {
-                continue
+        var index = 0
+        while index < tokens.count {
+            var best: (score: Double, term: String, length: Int)?
+            for (term, code, words) in sounds where index + words <= tokens.count {
+                let window = tokens[index..<(index + words)]
+                let span = window.first!.range.lowerBound..<window.last!.range.upperBound
+                guard window.allSatisfy({ $0.raw.first!.isUppercase || $0.raw.first!.isNumber }),
+                      !window.allSatisfy({ known.contains($0.key) }),
+                      !containsBoundaryPunctuation(String(text[span])) else { continue }
+                let heard = phoneticCode(window.map(\.raw).joined(separator: " "))
+                guard heard.count >= 4, heard.first == code.first else { continue }
+                let score = sequenceSimilarity(heard, code)
+                let required = isSentenceStart(span.lowerBound, in: text) ? 1 : properNounMinSimilarity
+                if score >= required, score > best?.score ?? 0 { best = (score, term, words) }
             }
-            let prefix = text[..<token.range.lowerBound].trimmingCharacters(in: .whitespaces)
-            let isSentenceStart = prefix.isEmpty || ".?!¿¡:\n".contains(prefix.last!)
-            guard !isSentenceStart else { continue }
-
-            let tokenPhonetic = phoneticCode(token.raw)
-            guard let firstPhon = tokenPhonetic.first else { continue }
-
-            var best: (score: Double, term: String)?
-            for (term, termPhonetic) in singleWordTerms {
-                guard termPhonetic.first == firstPhon else { continue }
-                guard abs(tokenPhonetic.count - termPhonetic.count) <= 2 else { continue }
-                let score = sequenceSimilarity(tokenPhonetic, termPhonetic)
-                if score >= properNounMinSimilarity {
-                    if let current = best {
-                        if score > current.score { best = (score, term) }
-                    } else {
-                        best = (score, term)
-                    }
-                }
-            }
-            if let best, token.raw != best.term {
-                edits.append(Edit(range: token.range, replacement: best.term))
+            if let best {
+                let span = tokens[index].range.lowerBound..<tokens[index + best.length - 1].range.upperBound
+                edits.append(Edit(range: span, replacement: best.term))
+                index += best.length
+            } else {
+                index += 1
             }
         }
         return applyEdits(edits, to: text)
+    }
+
+    private static func isSentenceStart(_ position: String.Index, in text: String) -> Bool {
+        text[..<position].last { !$0.isWhitespace }.map { ".?!¿¡:«\"\n".contains($0) } ?? true
     }
 
     // MARK: - Fonética y alineamiento
@@ -143,26 +130,21 @@ enum VocabularyMatcher {
         return String(folded.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
     }
 
+    /// Cómo suena, a grandes rasgos y con oído español: sin distinguir b/p, d/t ni g/k, que son
+    /// las que el modelo confunde en los nombres ingleses.
     static func phoneticCode(_ text: String) -> String {
-        var s = normalizedKey(text)
+        // Una letra suelta delante de una cifra se dice por su nombre: "T3" -> "te tres".
+        var s = normalizedKey(text.replacingOccurrences(of: #"\b[Tt](?=\d)"#, with: "te", options: .regularExpression))
         let rules: [(String, String)] = [
-            ("3", "tres"), ("ph", "f"), ("qu", "k"), ("w", "u"), ("y", "i"),
-            ("z", "s"), ("v", "b"), ("gi", "i"), ("ge", "e"), ("dg", "i"),
-            ("ck", "k"), ("c", "k"), ("h", ""), ("ll", "i"), ("x", "ks"),
+            ("3", "tres"), ("ph", "f"), ("qu", "k"), ("dgie", "tki"), ("dg", "tk"),
+            ("oo", "u"), ("ee", "i"), ("ey", "i"), ("w", "u"), ("y", "i"), ("z", "s"), ("v", "b"),
+            ("ce", "se"), ("ci", "si"), ("ck", "k"), ("c", "k"), ("h", ""), ("x", "ks"),
+            ("d", "t"), ("g", "k"), ("p", "b"),
         ]
         for (target, replacement) in rules {
             s = s.replacingOccurrences(of: target, with: replacement)
         }
-        var collapsed = ""
-        collapsed.reserveCapacity(s.count)
-        var prev: Character?
-        for ch in s {
-            if ch != prev {
-                collapsed.append(ch)
-                prev = ch
-            }
-        }
-        return collapsed
+        return s.reduce(into: "") { if $0.last != $1 { $0.append($1) } }
     }
 
     /// Similitud Gestalt (como `difflib.SequenceMatcher.ratio`): 2 * coincidencias / suma de longitudes.

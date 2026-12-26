@@ -81,6 +81,19 @@ enum LocalCohereTests {
             LocalTranscriptCleaner.clean("te cuento aquí te cuento aquí cómo va"),
             "Te cuento aquí cómo va"
         )
+        // Énfasis de dos palabras: no es tartamudeo.
+        TestSupport.expectEqual(LocalTranscriptCleaner.clean("Que sí, que sí, que ya lo sé."), "Que sí, que sí, que ya lo sé.")
+        // Correcciones dichas en voz alta.
+        for (said, meant) in [
+            ("Explícame la práctica seis, perdón, la práctica siete.", "Explícame la práctica siete."),
+            ("Quedamos el martes, no, el jueves.", "Quedamos el jueves."),
+            ("Mola la velocidad de... Bueno, a la que se corrige esto, a la que se escribe, perdón.", "Mola la velocidad a la que se escribe."),
+            // Un «no» que niega no corrige nada.
+            ("Me gusta la verde, no la azul.", "Me gusta la verde, no la azul."),
+            ("El de ayer no, el de hoy sí.", "El de ayer no, el de hoy sí."),
+        ] {
+            TestSupport.expectEqual(LocalTranscriptCleaner.clean(said), meant)
+        }
     }
 
     private static func testVocabularyMatcher() {
@@ -132,6 +145,15 @@ enum LocalCohereTests {
             ),
             "A pesar de tener puesta la cuenta de Budky, tira de la de David."
         )
+        TestSupport.expectEqual(
+            VocabularyMatcher.apply(to: "Abre Tetris Code y revisa Bootkey y lo de Koodmax.", vocabulary: vocab),
+            "Abre T3 Code y revisa Budky y lo de Cutmax."
+        )
+        // Lo que solo se parece un poco se queda como está.
+        TestSupport.expectEqual(
+            VocabularyMatcher.apply(to: "Un juego como Kahoot. Para Todos, activa T3 Connect.", vocabulary: vocab),
+            "Un juego como Kahoot. Para Todos, activa T3 Connect."
+        )
     }
 
     private static func testCleanupRouter() {
@@ -152,6 +174,9 @@ enum LocalCohereTests {
         TestSupport.expectEqual(
             LocalTextFinisher.finish("Compra pan, punto y aparte, llama a Marta.", style: .formal),
             "Compra pan.\nLlama a Marta."
+        )
+        TestSupport.expectEqual(
+            LocalTextFinisher.finish("Me mola el salto de línea.", style: .formal), "Me mola el salto de línea."
         )
         TestSupport.expectEqual(
             LocalTextFinisher.finish("Hola, ¿qué tal? Te escribo luego.", style: .casual),

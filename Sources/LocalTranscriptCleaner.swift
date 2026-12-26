@@ -67,12 +67,16 @@ enum LocalTranscriptCleaner {
                     return ""
                 }
                 let unit = String(source[groupRange])
-                if wordCount == 1 && preservedSingleWordRepeats.contains(unit.lowercased()) {
+                // "Que sí, que sí" también es énfasis, no tartamudeo.
+                let last = unit.lowercased().split(separator: " ").last.map(String.init) ?? ""
+                if preservedSingleWordRepeats.contains(wordCount == 1 ? unit.lowercased() : last) {
                     return String(source[fullRange])
                 }
                 return unit
             }
         }
+
+        text = SpokenCorrections.apply(text)
 
         // 3. Extensiones dictadas ("agents punto md" -> "agents.md").
         for (regex, template) in spokenExtensionRegexes {
@@ -142,6 +146,34 @@ enum LocalTranscriptCleaner {
             result.replaceSubrange(range, with: replacement)
         }
         return result
+    }
+}
+
+/// Aplica las correcciones dichas en voz alta cuando se ve qué sustituye a qué: lo nuevo
+/// empieza con las mismas palabras que lo viejo. Si hay duda, el texto se queda como está.
+enum SpokenCorrections {
+    private static let word = #"[\p{L}\p{N}]+"#
+    private static let marker = #"(?:no,? )?(?:perd[oó]n|mejor dicho|quiero decir|digo|rectifico|corrijo)"#
+    /// Palabras seguidas, sin signos en medio ni repetir aquella por la que se empieza.
+    private static func rest(_ most: Int) -> String { #"(?: (?!\1\b)[\p{L}\p{N}%€$-]+){1,\#(most)}"# }
+
+    private static let rules: [(NSRegularExpression, String)] = [
+        // "la práctica seis, perdón, la práctica siete".
+        (#"\b(\#(word))\#(rest(6))(?:[,.]|\.{3}|…) \#(marker),? (?=\1 )"#, ""),
+        // "el martes, no, el jueves". Sin la segunda coma es otra cosa: "la verde, no la azul".
+        (#"\b(\#(word))\#(rest(2)), no, (?=\1 )"#, ""),
+        // "a la que se corrige, a la que se escribe, perdón".
+        (#"\b(\#(word) \#(word))\#(rest(6)), (?:o sea, )?(\1\#(rest(6))),? \#(marker)(?=[.,;:?!]|$)"#, "$2"),
+        // "20000 tokens, o sea, 20000 dólares, perdón".
+        (#"\b(\p{N}+)\#(rest(6)), o sea, (\1\#(rest(6))),? \#(marker)(?=[.,;:?!]|$)"#, "$2"),
+        // "la velocidad de... Bueno, a la que": arranque en falso.
+        (#"\b(?:de|a|en|con|por|para)(?:\.{3}|…) (?:bueno|o sea|eh),? (?=(?:de|a|en|con|por|para) )"#, ""),
+    ].map { (try! NSRegularExpression(pattern: $0.0, options: .caseInsensitive), $0.1) }
+
+    static func apply(_ input: String) -> String {
+        rules.reduce(input) { text, rule in
+            rule.0.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: rule.1)
+        }
     }
 }
 
