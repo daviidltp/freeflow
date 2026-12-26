@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   build-and-release:
+    # En este fork la versión se firma y publica desde el Mac (docs/RELEASE.md): aquí no están los secretos.
+    if: github.repository == 'zachlatta/freeflow'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

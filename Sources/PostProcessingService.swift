@@ -1,4 +1,7 @@
 import Foundation
+import os.log
+
+private let cleanupLog = OSLog(subsystem: "com.zachlatta.freeflow", category: "PostProcessing")
 
 enum PostProcessingError: LocalizedError {
     case requestFailed(Int, String)
@@ -31,12 +34,12 @@ enum PostProcessingError: LocalizedError {
     }
 }
 
-struct PostProcessingResult {
+struct PostProcessingResult: Sendable {
     let transcript: String
     let prompt: String
 }
 
-final class PostProcessingService {
+final class PostProcessingService: Sendable {
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     static let defaultSystemPrompt = """
@@ -52,12 +55,12 @@ Cleanup rules:
 - Remove fillers, hesitations, duplicate starts, and abandoned fragments.
 - Self-corrections: output ONLY the final corrected version, dropping the abandoned wording and marker (e.g. "no actually", "sorry", "wait", "no perdón", "de fapt").
 - Fix punctuation, capitalization, spacing, accents/diacritics, and obvious ASR typos. Split independent clauses with normal sentence punctuation.
-- Convert spoken punctuation ("comma", "period") and developer syntax ("underscore" -> "_", "dash dash fix" -> "--fix") when clearly intended. Preserve paths, flags, identifiers, acronyms (API, CLI, JSON, OAuth), and exact VOCABULARY spellings.
+- Convert spoken punctuation ("comma", "period"), file extensions ("agents punto md" -> "agents.md", "dot json" -> ".json"), and developer syntax ("underscore" -> "_", "dash dash fix" -> "--fix") when clearly intended. Preserve paths, flags, identifiers, acronyms (API, CLI, JSON, OAuth), and exact VOCABULARY spellings.
 - Context is only a spelling/formatting hint for words already spoken (e.g. matching a spoken recipient name to the visible spelling); never invent unspoken names or content.
+- Paragraphs: for longer multi-thought dictations (4+ sentences), split into natural paragraphs separated by a blank line when the topic or angle shifts.
 - Email: put a spoken greeting on line 1 + blank line + body, and a spoken closing ("thanks", "best") in its own final paragraph; never invent greetings/closings.
 - Lists: only format as a list when explicitly requested ("bullet list", "lista numerada"), not when "first/second" or "bullet" is ordinary prose.
 """
-    static let defaultSystemPromptDate = "2026-12-20"
     static let commandModeSystemPrompt = """
 You transform highlighted text according to a spoken editing command.
 
@@ -154,6 +157,68 @@ Behavior:
                 throw error
             }
         }
+    }
+
+    /// Repaso rápido de un dictado local (ver `DictationReview`), o `nil` si no llega a tiempo, no
+    /// queda cuota o la respuesta no es de fiar.
+    func review(_ text: String, vocabulary: [String]) async -> (text: String, model: String)? {
+        guard !apiKey.isEmpty, URL(string: baseURL)?.host?.lowercased() == "api.groq.com" else { return nil }
+        return await withTaskGroup(of: (text: String, model: String)?.self) { group in
+            group.addTask {
+                for model in DictationReview.models(first: self.preferredModel)
+                where !(await LLMCooldownManager.shared.isInCooldown(self.cooldownKey(for: model))) {
+                    if let answer = try? await self.reviewAnswer(text, vocabulary: vocabulary, model: model) {
+                        return DictationReview.accepted(answer, for: text, vocabulary: vocabulary).map { ($0, model) }
+                    }
+                    if Task.isCancelled { return nil }
+                }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(DictationReview.timeout(for: text) * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private func reviewAnswer(_ text: String, vocabulary: [String], model: String) async throws -> String {
+        var request = URLRequest(url: URL(string: "\(baseURL)/chat/completions")!)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = DictationReview.timeout(for: text)
+        var payload: [String: Any] = [
+            "model": model, "temperature": 0.0, "messages": DictationReview.messages(for: text, vocabulary: vocabulary),
+        ]
+        payload.merge(ModelConfiguration.nonContentRequestOptions(
+            model: model,
+            temperature: 0,
+            defaultModel: defaultModel,
+            defaultReasoningEffort: defaultModelReasoningEffort,
+            defaultMaxCompletionTokens: postProcessingMaxCompletionTokens,
+            baseURL: baseURL
+        )) { _, new in new }
+        payload["max_completion_tokens"] = DictationReview.maximumTokens(for: text)
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let (data, response) = try await transport(request)
+        guard let http = response as? HTTPURLResponse else { throw PostProcessingError.invalidResponse("No HTTP response") }
+        GroqUsageStore.shared.record(cleanup: http, host: URL(string: baseURL)?.host, model: model)
+        if http.statusCode == 429 {
+            let cooldown = LLMCooldownManager.rateLimitCooldown(from: http)
+            await LLMCooldownManager.shared.setCooldown(
+                cooldownKey(for: model), retryAfterSeconds: cooldown.seconds, persist: cooldown.isDaily
+            )
+        }
+        guard http.statusCode == 200,
+              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choice = (json["choices"] as? [[String: Any]])?.first,
+              let content = (choice["message"] as? [String: Any])?["content"] as? String else {
+            throw PostProcessingError.requestFailed(http.statusCode, "Review failed")
+        }
+        return ModelConfiguration.stripThinkTags(content)
     }
 
     /// Translate a raw transcript into the target language without
@@ -328,6 +393,8 @@ Behavior:
                 )
             } catch let error as PostProcessingError {
                 lastError = error
+                // Solo el modelo y el tipo de fallo: el mensaje no lleva texto dictado.
+                os_log(.error, log: cleanupLog, "cleanup model %{public}@ failed: %{public}@", model, error.localizedDescription)
                 let shouldFallback: Bool
                 switch error {
                 case .rateLimited:
@@ -399,7 +466,10 @@ Behavior:
     }
 
     private func resolvedPrimaryModel() -> String {
-        preferredModel.isEmpty ? defaultModel : preferredModel
+        if !preferredModel.isEmpty {
+            return preferredModel
+        }
+        return ModelConfiguration.llmModels(forBaseURL: baseURL).first ?? defaultModel
     }
 
     private func resolvedRetryModel(for primaryModel: String) -> String? {
@@ -412,6 +482,12 @@ Behavior:
         if primaryModel == "gpt-oss-120b" {
             return "qwen-3.8-27b"
         }
+        if primaryModel == "@cf/meta/llama-3.3-70b-instruct-fp8-fast" {
+            return "@cf/mistralai/mistral-small-3.1-24b-instruct"
+        }
+        if primaryModel == "@cf/mistralai/mistral-small-3.1-24b-instruct" {
+            return "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+        }
         if primaryModel == defaultModel {
             return defaultFallbackModel
         }
@@ -419,6 +495,23 @@ Behavior:
             return defaultModel
         }
         return nil
+    }
+
+    private func applyCloudflareMaxTokensIfNeeded(
+        to payload: inout [String: Any],
+        sourceText: String,
+        minimum: Int = 256,
+        multiplier: Int = 4
+    ) {
+        // Cloudflare Workers AI defaults to 256 output tokens when unspecified, which truncates
+        // long dictations. Size max_tokens dynamically to keep short calls fast and long ones intact.
+        guard URL(string: baseURL)?.host?.lowercased() == "api.cloudflare.com",
+              payload["max_completion_tokens"] == nil,
+              payload["max_tokens"] == nil else {
+            return
+        }
+        let wordCount = sourceText.split(whereSeparator: { $0.isWhitespace }).count
+        payload["max_tokens"] = min(postProcessingMaxCompletionTokens, max(minimum, wordCount * multiplier))
     }
 
     private func process(
@@ -508,6 +601,7 @@ Model: \(model)
             defaultMaxCompletionTokens: postProcessingMaxCompletionTokens,
             baseURL: baseURL
         )) { _, new in new }
+        applyCloudflareMaxTokensIfNeeded(to: &payload, sourceText: transcript)
 
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
@@ -528,6 +622,7 @@ Model: \(model)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw PostProcessingError.invalidResponse("No HTTP response")
         }
+        GroqUsageStore.shared.record(cleanup: httpResponse, host: URL(string: baseURL)?.host, model: model)
         CleanupTokenBudget.record(httpResponse)
 
         guard httpResponse.statusCode == 200 else {
@@ -659,6 +754,7 @@ Model: \(model)
             defaultMaxCompletionTokens: postProcessingMaxCompletionTokens,
             baseURL: baseURL
         )) { _, new in new }
+        applyCloudflareMaxTokensIfNeeded(to: &payload, sourceText: selectedText, minimum: 512, multiplier: 5)
 
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
@@ -666,6 +762,7 @@ Model: \(model)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw PostProcessingError.invalidResponse("No HTTP response")
         }
+        GroqUsageStore.shared.record(cleanup: httpResponse, host: URL(string: baseURL)?.host, model: model)
 
         guard httpResponse.statusCode == 200 else {
             // Same 429 handling as process(): register the cooldown for whichever model
@@ -850,6 +947,7 @@ Model: \(model)
             defaultMaxCompletionTokens: postProcessingMaxCompletionTokens,
             baseURL: baseURL
         )) { _, new in new }
+        applyCloudflareMaxTokensIfNeeded(to: &payload, sourceText: transcript, minimum: 256, multiplier: 4)
 
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
@@ -857,6 +955,7 @@ Model: \(model)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw PostProcessingError.invalidResponse("No HTTP response")
         }
+        GroqUsageStore.shared.record(cleanup: httpResponse, host: URL(string: baseURL)?.host, model: model)
         guard httpResponse.statusCode == 200 else {
             if httpResponse.statusCode == 429 {
                 let cooldown = LLMCooldownManager.rateLimitCooldown(from: httpResponse)

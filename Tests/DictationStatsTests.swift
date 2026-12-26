@@ -59,6 +59,10 @@ enum DictationStatsTests {
         let snapshot = GroqRateLimitParser.snapshot(header: { headers[$0] }, now: now)
         TestSupport.expectEqual(snapshot?.remaining(at: now), 1990)
         TestSupport.expectEqual(snapshot?.remaining(at: now.addingTimeInterval(700)), 2000)
+        let spent = GroqRateLimitSnapshot(limitRequests: 100, remainingRequests: 0, resetSeconds: 86_400, capturedAt: now)
+        TestSupport.expectEqual(spent.remaining(at: now.addingTimeInterval(800)), 0)
+        TestSupport.expectEqual(spent.remaining(at: now.addingTimeInterval(3_600)), 4)
+        TestSupport.expectEqual(spent.remaining(at: now.addingTimeInterval(200_000)), 100)
         TestSupport.expect(GroqRateLimitParser.snapshot(header: { _ in nil }) == nil, "Sin cabeceras no hay lectura")
 
         // Si hoy aún no se ha dictado, la racha de ayer sigue viva; si falta un día entero, se rompe.

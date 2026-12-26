@@ -65,7 +65,6 @@ Prioritize concrete details only from the context: for email, identify recipient
 If details are missing, state uncertainty instead of inventing facts.
 Return only two sentences, no labels, no markdown, no extra commentary.
 """
-    static let defaultContextPromptDate = "2026-02-24"
     static let defaultScreenshotMaxDimension: CGFloat = 1024
 
     private let apiKey: String
@@ -132,7 +131,10 @@ Return only two sentences, no labels, no markdown, no extra commentary.
         )
     }
 
-    func collectContext() async -> AppContext {
+    /// `needsScreen` recibe app, identificador y ventana: si nadie va a leer la captura, no se hace.
+    func collectContext(
+        needsScreen: (String?, String?, String?) -> Bool = { _, _, _ in true }
+    ) async -> AppContext {
         let contextSystemPrompt = resolveContextPrompt()
 
         guard let frontmostApp = NSWorkspace.shared.frontmostApplication else {
@@ -157,7 +159,8 @@ Return only two sentences, no labels, no markdown, no extra commentary.
         let windowTitle = focusedWindowTitle(from: appElement) ?? appName
         let selectedText = selectedText(from: appElement)
 
-        guard ScreenAnalysisPreference.load(from: .standard) else {
+        guard ScreenAnalysisPreference.load(from: .standard),
+              needsScreen(appName, bundleIdentifier, windowTitle) else {
             let place = [appName, windowTitle]
                 .compactMap { $0 }
                 .reduce(into: [String]()) { if !$1.isEmpty && !$0.contains($1) { $0.append($1) } }

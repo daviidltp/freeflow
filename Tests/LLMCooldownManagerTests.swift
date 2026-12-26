@@ -2,20 +2,25 @@ import Foundation
 
 enum LLMCooldownManagerTests {
     static func run() {
-        testDailyQuotaTakesPriority()
+        testSpentDailyQuotaWaitsForOneRequest()
         testRetryAndTokenDurations()
         testMalformedDurationsUseSafeFallback()
         testPersistenceKeyIsStable()
     }
 
-    private static func testDailyQuotaTakesPriority() {
-        let result = cooldown(headers: [
+    /// Con el día agotado, Groq devuelve una petición cada 14 minutos: no hay que esperar a que vuelvan todas.
+    private static func testSpentDailyQuotaWaitsForOneRequest() {
+        var headers = [
+            "x-ratelimit-limit-requests": "100",
             "x-ratelimit-remaining-requests": "0",
-            "x-ratelimit-reset-requests": "2m59.56s",
-            "retry-after": "2"
-        ])
-        TestSupport.expectApproximatelyEqual(result.seconds, 179.56)
-        TestSupport.expectEqual(result.isDaily, true)
+            "x-ratelimit-reset-requests": "24h0m0s",
+            "retry-after": "864"
+        ]
+        TestSupport.expectApproximatelyEqual(cooldown(headers: headers).seconds, 864)
+        TestSupport.expectEqual(cooldown(headers: headers).isDaily, true)
+        headers["retry-after"] = nil
+        TestSupport.expectApproximatelyEqual(cooldown(headers: headers).seconds, 864)
+        TestSupport.expectEqual(cooldown(headers: headers).isDaily, true)
 
         let nonExhausted = cooldown(headers: [
             "x-ratelimit-remaining-requests": "1",

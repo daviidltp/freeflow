@@ -28,20 +28,20 @@ FreeFlow is a free Mac dictation app inspired by [Wispr Flow](https://wisprflow.
 
 ## Instalación
 
-Elige tu sistema. Son dos apps distintas con las mismas funciones: la de Mac se compila en tu Mac y la de Windows se descarga como instalador.
+Elige tu sistema. Son dos apps distintas con las mismas funciones: la de Mac se descarga como `.dmg` (o se compila) y la de Windows como instalador.
 
 - [Instalar en macOS](#instalar-en-macos)
 - [Instalar en Windows](#instalar-en-windows)
 
 ## Instalar en macOS
 
-Esta versión no está firmada ni notarizada por Apple (no hay cuenta de pago detrás), así que **no hay un `.dmg` que descargar**: la compilas en tu Mac con un solo comando y macOS no la bloquea.
+Descarga `FreeFlow.dmg` de la última versión `v…` en [Releases](https://github.com/daviidltp/freeflow/releases), ábrelo y arrastra FreeFlow a Aplicaciones. Está firmada y notarizada por Apple. Si prefieres compilarla tú, sigue los pasos de abajo.
 
 **Qué diferencia a este fork del original:** el vocabulario personalizado se envía también a Whisper y se aplican reemplazos fijos tras la limpieza, se restaura la capitalización de los términos cuando Whisper los grita en mayúsculas, hay icono en blanco y negro y las actualizaciones apuntan a este repo.
 
-### Requisitos
+### Requisitos para compilarla
 
-- Un Mac con macOS 13 o superior.
+- Un Mac con macOS 14 o superior (la app descargada funciona desde macOS 13).
 - Las herramientas de línea de comandos de Apple. Si no las tienes: `xcode-select --install`.
 - Una API key gratuita de [Groq](https://console.groq.com/keys) (o cualquier proveedor compatible con OpenAI).
 
@@ -86,49 +86,21 @@ Diferencias con el Mac, cómo compilarla tú mismo y más detalles: [windows/REA
 
 - **Custom shortcuts:** Customize both hold-to-talk and toggle dictation shortcuts. If your toggle shortcut extends your hold shortcut, you can start in hold mode and press the extra modifier keys to latch into tap mode without stopping the recording.
 - **Context-aware cleanup:** FreeFlow can read nearby app context so names, terms, and phrases are spelled correctly when you dictate into email, terminals, docs, and other apps.
-- **Original-field insertion (opt in):** Enable **Insert into the original field** in Settings → General → Text insertion to keep dictation tied to its starting field when switching windows. This is off by default and applies to new dictations; otherwise dictation pastes into the currently focused field. Changed or unavailable fields and unconfirmed writes leave the transcript available through Paste Again rather than risking a misplaced or duplicate paste. Paste fallback, or Enter when an editor loses background focus, may briefly activate the original app before restoring your previous focus.
+- **Original-field insertion (opt in):** Enable **Pegar donde empezaste** in Ajustes → Dictado to keep dictation tied to its starting field when switching windows. This is off by default and applies to new dictations; otherwise dictation pastes into the currently focused field. Changed or unavailable fields and unconfirmed writes leave the transcript available through Paste Again rather than risking a misplaced or duplicate paste. Paste fallback, or Enter when an editor loses background focus, may briefly activate the original app before restoring your previous focus.
 - **Custom vocabulary:** Add names, jargon, and project-specific words that FreeFlow should preserve during cleanup.
-- **OpenAI-compatible providers:** Use Groq by default, or configure a custom model and API URL in settings.
+- **OpenAI-compatible providers:** Use Groq by default, or set another provider in Ajustes → Avanzado.
 
 ## Edit Mode
 
-Edit Mode lets you highlight existing text and transform it with a spoken instruction, like "make this shorter" or "turn this into bullets." Enable it in settings, then use your normal dictation shortcut on selected text, or choose Manual mode to require an extra modifier key.
+Edit Mode lets you highlight existing text and transform it with a spoken instruction, like "make this shorter" or "turn this into bullets." Enable it in settings, then use your normal dictation shortcut on selected text, or choose an extra modifier key in Ajustes → Atajos.
 
 ## Privacy
 
 There is no FreeFlow server, so FreeFlow does not store or retain your data. The only information that leaves your computer are API calls to your configured transcription and LLM provider.
 
-## Custom Cleanup
-
-If you'd rather keep cleanup more literal and less context-aware, you can paste this simpler prompt into the custom system prompt setting:
-
-<details>
-  <summary>Simple post-processing prompt</summary>
-
-  <pre><code>You are a dictation post-processor. You receive raw speech-to-text output and return clean text ready to be typed into an application.
-
-Your job:
-- Remove filler words (um, uh, you know, like) unless they carry meaning.
-- Fix spelling, grammar, and punctuation errors.
-- When the transcript already contains a word that is a close misspelling of a name or term from the context or custom vocabulary, correct the spelling. Never insert names or terms from context that the speaker did not say.
-- Preserve the speaker's intent, tone, and meaning exactly.
-
-Output rules:
-- Return ONLY the cleaned transcript text, nothing else. So NEVER output words like "Here is the cleaned transcript text:"
-- If the transcription is empty, return exactly: EMPTY
-- Do not add words, names, or content that are not in the transcription. The context is only for correcting spelling of words already spoken.
-- Do not change the meaning of what was said.
-
-Example:
-RAW_TRANSCRIPTION: "hey um so i just wanted to like follow up on the meating from yesterday i think we should definately move the dedline to next friday becuz the desine team still needs more time to finish the mock ups and um yeah let me know if that works for you ok thanks"
-
-Then your response would be ONLY the cleaned up text, so here your response is ONLY:
-"Hey, I just wanted to follow up on the meeting from yesterday. I think we should definitely move the deadline to next Friday because the design team still needs more time to finish the mockups. Let me know if that works for you. Thanks."</code></pre>
-</details>
-
 ## Using a Local Model
 
-FreeFlow can use OpenAI-compatible local or self-hosted providers instead of Groq. In settings, configure the API base URL and model IDs for your local LLM provider, such as Ollama, LM Studio, or another OpenAI-compatible server. If your transcription backend uses a different endpoint from your LLM backend, set the transcription API URL separately.
+FreeFlow can use OpenAI-compatible local or self-hosted providers instead of Groq. In Ajustes → Avanzado, choose **Otro** and enter the URL and model of your local LLM provider, such as Ollama, LM Studio, or another OpenAI-compatible server. If your transcription backend uses a different endpoint from your LLM backend, set it separately under **Voz en la nube**.
 
 Local models are often slower than hosted providers, especially on cold start, long recordings, or busy hardware.
 

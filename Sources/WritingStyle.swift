@@ -11,6 +11,16 @@ enum StyleGroup: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .personal: return "Personal"
+        case .work: return "Trabajo"
+        case .email: return "Correo"
+        case .other: return "Otras"
+        }
+    }
+
+    /// Cómo se nombra en el prompt de limpieza, que va en inglés.
+    var promptName: String {
+        switch self {
         case .personal: return "Personal messages"
         case .work: return "Work messages"
         case .email: return "Email"
@@ -18,21 +28,9 @@ enum StyleGroup: String, CaseIterable, Identifiable {
         }
     }
 
-    var bannerTitle: String {
-        switch self {
-        case .personal: return "This style applies in personal messengers"
-        case .work: return "This style applies in workplace messengers"
-        case .email: return "This style applies in email"
-        case .other: return "This style applies in all other apps"
-        }
-    }
-
-    /// Estilos que se ofrecen en cada tipo de app, en el orden de las tarjetas.
+    /// `excited` ya no se elige en el panel, pero quien lo tenga guardado lo conserva.
     var availableStyles: [WritingStyle] {
-        switch self {
-        case .personal: return [.formal, .casual, .veryCasual]
-        case .work, .email, .other: return [.formal, .casual, .excited]
-        }
+        self == .personal ? WritingStyle.padStyles : WritingStyle.padStyles + [.excited]
     }
 
     /// Apps que se reconocen sin que el usuario haga nada (identificador de bundle).
@@ -77,47 +75,15 @@ enum WritingStyle: String, CaseIterable, Identifiable {
         }
     }
 
-    var summary: String {
-        switch self {
-        case .formal: return "Caps + Punctuation"
-        case .casual: return "Caps + Less punctuation"
-        case .veryCasual: return "No Caps + Less punctuation"
-        case .excited: return "More exclamations"
-        }
-    }
+    /// Los que tienen sitio en el panel, de arriba abajo.
+    static let padStyles: [WritingStyle] = [.formal, .casual, .veryCasual]
 
-    /// Instrucción que se añade al prompt de limpieza. Formal es el comportamiento base y no añade nada.
-    /// Lleva ejemplos porque los modelos siguen los ejemplos antes que las reglas sueltas.
+    /// Instrucción que se añade al prompt de limpieza. Los estilos del panel no llevan: los aplica
+    /// el Mac después (`LocalTextFinisher.apply`). Pedírselos al modelo hacía que dejara de limpiar.
     var promptInstruction: String? {
         switch self {
-        case .formal:
+        case .formal, .casual, .veryCasual:
             return nil
-        case .casual:
-            return """
-- Capitalize the first word of each sentence and proper nouns as usual.
-- Do not put a period at the end of the message, nor at the end of a line or list item.
-- Keep commas exactly where normal writing would put them.
-- Always keep accents and diacritics (á, é, í, ó, ú, ñ, ü), including on question words like "qué", "cómo" and "cuándo".
-- Keep question marks and exclamation marks at the end of a sentence, but never write the opening Spanish marks ¿ and ¡.
-- These rules apply to every line, including list items.
-Examples:
-"Hey, are you free for lunch tomorrow? Let's do 12 if that works for you." -> "Hey, are you free for lunch tomorrow? Let's do 12 if that works for you"
-"Hola, ¿qué tal? Te escribo luego." -> "Hola, qué tal? Te escribo luego"
-"""
-        case .veryCasual:
-            return """
-- Write everything in lowercase: the first word of every sentence, of every line and of every list item, and the pronoun "I". Keep capitals only in vocabulary terms, acronyms and brand names.
-- Do not put a period at the end of the message, nor at the end of a line or list item.
-- Keep commas exactly where normal writing would put them.
-- Always keep accents and diacritics (á, é, í, ó, ú, ñ, ü), including on question words like "qué", "cómo" and "cuándo".
-- Keep question marks and exclamation marks at the end of a sentence, but never write the opening Spanish marks ¿ and ¡.
-- These rules apply to every line, including list items and the line that introduces a list.
-Examples:
-"Hey, are you free for lunch tomorrow? Let's do 12 if that works for you." -> "hey, are you free for lunch tomorrow? let's do 12 if that works for you"
-"Hola, ¿qué tal? Te escribo luego." -> "hola, qué tal? te escribo luego"
-"¿Cómo estás? Estoy en casa, ¿vienes?" -> "cómo estás? estoy en casa, vienes?"
-"Lista de la compra: plátanos, aceite, agua." -> "lista de la compra: plátanos, aceite, agua"
-"""
         case .excited:
             return """
 - Keep normal capitalization and punctuation.
@@ -134,12 +100,11 @@ Examples:
 /// Bloque del prompt con el estilo elegido. Se añade al final del prompt de limpieza.
 enum WritingStylePrompt {
     static func instruction(for style: WritingStyle, group: StyleGroup, body customBody: String? = nil) -> String? {
-        guard let defaultBody = style.promptInstruction else { return nil }
         let trimmed = customBody?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let body = trimmed.isEmpty ? defaultBody : trimmed
+        guard let body = trimmed.isEmpty ? style.promptInstruction : trimmed else { return nil }
         let name = style.title.trimmingCharacters(in: CharacterSet(charactersIn: ".!"))
         return """
-STYLE OVERRIDE (highest priority). The user chose the "\(name)" writing style for this destination (\(group.title)). It replaces every earlier rule about capitalization, sentence punctuation and final periods, including "fix punctuation, capitalization" and "use normal sentence punctuation". Follow it exactly:
+STYLE OVERRIDE (highest priority). The user chose the "\(name)" writing style for this destination (\(group.promptName)). It replaces every earlier rule about capitalization, sentence punctuation and final periods, including "fix punctuation, capitalization" and "use normal sentence punctuation". Follow it exactly:
 \(body)
 The style changes only capitalization, the final period and the opening ¿ ¡ marks. Never add, remove or reword content, never change accents, and keep the spelling of vocabulary terms, commands and file paths.
 """
@@ -173,6 +138,35 @@ final class WritingStyleStore: ObservableObject {
     func setStyle(_ style: WritingStyle, for group: StyleGroup) {
         objectWillChange.send()
         defaults.set(style.rawValue, forKey: Self.styleKeyPrefix + group.rawValue)
+    }
+
+    // MARK: Cuánto se limpia, y el punto del panel
+
+    private static let cleanupKeyPrefix = "writing_style_cleanup_"
+    private static let padKeyPrefix = "writing_style_pad_"
+
+    /// Sin elegir nada vale lo de siempre: limpiar, o dejarlo tal cual si estaba en «Sin IA» con
+    /// un modelo de la nube.
+    func cleanup(for group: StyleGroup) -> CleanupLevel {
+        defaults.string(forKey: Self.cleanupKeyPrefix + group.rawValue).flatMap(CleanupLevel.init)
+            ?? (defaults.bool(forKey: "preserve_exact_wording") ? .verbatim : .clean)
+    }
+
+    /// Donde se dejó el punto o, si nunca se ha movido, el centro de su zona.
+    func padPoint(for group: StyleGroup) -> StylePadPoint {
+        let style = style(for: group), cleanup = cleanup(for: group)
+        if let saved = defaults.array(forKey: Self.padKeyPrefix + group.rawValue) as? [Int], saved.count == 2 {
+            let point = StylePadPoint(column: saved[0], row: saved[1])
+            if point.style == style, point.cleanup == cleanup { return point }
+        }
+        return StylePadPoint(style: style, cleanup: cleanup)
+    }
+
+    func setPadPoint(_ point: StylePadPoint, for group: StyleGroup) {
+        guard point != padPoint(for: group) || style(for: group) != point.style else { return }
+        setStyle(point.style, for: group)
+        defaults.set(point.cleanup.rawValue, forKey: Self.cleanupKeyPrefix + group.rawValue)
+        defaults.set([point.column, point.row], forKey: Self.padKeyPrefix + group.rawValue)
     }
 
     // MARK: Instrucciones editables
@@ -292,7 +286,7 @@ final class WritingStyleStore: ObservableObject {
         return .other
     }
 
-    /// Instrucción de estilo para el dictado en esta app, o `nil` si no cambia nada (estilo Formal).
+    /// Instrucción de estilo para el dictado en esta app, o `nil` si lo aplica el Mac.
     func instruction(appName: String?, bundleIdentifier: String?, windowTitle: String?) -> String? {
         let group = group(appName: appName, bundleIdentifier: bundleIdentifier, windowTitle: windowTitle)
         let chosen = style(for: group)

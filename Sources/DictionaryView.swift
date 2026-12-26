@@ -91,7 +91,7 @@ struct DictionaryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                PageHeader("Dictionary") {
+                PageHeader("Diccionario") {
                     HStack(spacing: 10) {
                         Button("Import") { importEntries() }
                             .buttonStyle(WisprPrimaryButtonStyle())

@@ -115,24 +115,24 @@ actor LLMCooldownManager {
 
     /// Reads from a Groq 429 response how long the model must cool down AND whether the limit is a
     /// daily one (so the caller persists it even when the remaining time is short).
-    /// Priority: an exhausted daily request quota (`x-ratelimit-remaining-requests` <= 0, using the
-    /// `x-ratelimit-reset-requests` RPD reset) → `retry-after` (delta-seconds) →
-    /// `x-ratelimit-reset-tokens` (the per-minute / Tokens-Per-Minute reset) → a short re-probe
-    /// fallback. The RPD check runs FIRST because Groq usually also sends `retry-after`; honoring
-    /// that first would hide a short, near-reset daily window and stop it from persisting.
+    /// Groq gives requests back one at a time (100 a day is one every 14m24s), and `retry-after` is the
+    /// wait for the next one. `x-ratelimit-reset-requests` is the wait until ALL of them are back:
+    /// honoring it blocked the model for a whole day while it already had requests to spare.
+    /// Without `retry-after`, a spent daily quota waits for one request, then
+    /// `x-ratelimit-reset-tokens` (the per-minute reset) → a short re-probe fallback.
     /// nonisolated static so the call site computes it without an actor hop.
     nonisolated static func rateLimitCooldown(from httpResponse: HTTPURLResponse) -> (seconds: TimeInterval, isDaily: Bool) {
-        // Daily (RPD) quota spent: classify as daily and use its reset even when retry-after is also
-        // present, so a short near-reset daily window still persists and surfaces in Settings.
-        let remainingRequests = httpResponse.value(forHTTPHeaderField: "x-ratelimit-remaining-requests")
-            .flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        if let remainingRequests, remainingRequests <= 0,
-           let dailyReset = httpResponse.value(forHTTPHeaderField: "x-ratelimit-reset-requests").flatMap(parseGroqDuration) {
-            return (dailyReset, true)
+        let count = { (header: String) -> Double? in
+            httpResponse.value(forHTTPHeaderField: header)
+                .flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         }
+        let isDaily = count("x-ratelimit-remaining-requests").map { $0 <= 0 } ?? false
         // retry-after is the authoritative wait Groq sets specifically on a 429.
         if let value = httpResponse.value(forHTTPHeaderField: "retry-after").flatMap(parseGroqDuration) {
-            return (value, false)
+            return (value, isDaily)
+        }
+        if isDaily, let limit = count("x-ratelimit-limit-requests"), limit > 0 {
+            return (86_400 / limit, true)
         }
         // x-ratelimit-reset-tokens carries the per-minute (TPM) reset, e.g. "7.66s".
         if let value = httpResponse.value(forHTTPHeaderField: "x-ratelimit-reset-tokens").flatMap(parseGroqDuration) {

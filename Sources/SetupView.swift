@@ -29,8 +29,7 @@ private struct SetupProviderSettingsSheet: View {
                 ProviderSettingsFields(
                     apiBaseURLInput: $apiBaseURLInput,
                     transcriptionAPIURLInput: $transcriptionAPIURLInput,
-                    transcriptionAPIKeyInput: $transcriptionAPIKeyInput,
-                    showsModelDescription: true
+                    transcriptionAPIKeyInput: $transcriptionAPIKeyInput
                 )
                 .padding(20)
             }

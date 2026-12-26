@@ -21,7 +21,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         NetworkMonitor.shared.start()
         WisprFonts.registerIfNeeded()
-        if appState.transcriptionEngine == .parakeet || LocalParakeetEngine.isModelDownloaded {
+        if appState.transcriptionEngine == .cohere {
+            // Carga Cohere Transcribe 2 en segundo plano para que el primer dictado responda al instante.
+            LocalCohereEngine.shared.warmUp()
+        } else if appState.transcriptionEngine == .parakeet || LocalParakeetEngine.isModelDownloaded {
             // Carga Parakeet en segundo plano para que el primer dictado no espere
             // (en la nube también: adelanta la limpieza de los dictados cortos).
             LocalParakeetEngine.shared.warmUp()

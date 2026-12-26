@@ -23,7 +23,7 @@ private struct InsightsContent: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                PageHeader("Insights")
+                PageHeader("Estadísticas")
                 tabBar
                 switch tab {
                 case .usage: usage

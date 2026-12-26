@@ -647,10 +647,11 @@ final class DotScopeSimulation: @unchecked Sendable {
 
 // MARK: - Estilo del chip
 
-/// Qué se ve en la isla mientras grabas y procesas: las barras de siempre o los puntos de Hex.
+/// Qué se ve en la isla mientras grabas y procesas: las barras de siempre, los puntos de Hex o la onda grande.
 enum IslandChipStyle: String, CaseIterable, Identifiable {
     case classic
     case dots
+    case waves
 
     static let storageKey = "island_chip_style"
 
@@ -658,13 +659,6 @@ enum IslandChipStyle: String, CaseIterable, Identifiable {
 
     static var current: IslandChipStyle {
         IslandChipStyle(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .classic
-    }
-
-    var label: String {
-        switch self {
-        case .classic: return "Clásico"
-        case .dots: return "Puntos (Hex)"
-        }
     }
 }
 
@@ -679,14 +673,6 @@ enum IslandThemePreference: String, CaseIterable, Identifiable {
     static let storageKey = "island_theme"
 
     var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .system: return "Automático"
-        case .light: return "Claro"
-        case .dark: return "Oscuro"
-        }
-    }
 
     /// Si el chip va oscuro, dado el aspecto actual del sistema.
     func isDark(system: ColorScheme) -> Bool {

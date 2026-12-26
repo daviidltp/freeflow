@@ -1,13 +1,15 @@
 import Foundation
 
-/// Dónde se transcribe el audio: en la nube con el proveedor configurado (Groq por defecto)
-/// o en el propio Mac con Parakeet.
+/// Dónde se transcribe el audio: en la nube con el proveedor configurado (Groq/Deepgram)
+/// o en el propio Mac con Cohere Transcribe 2 o Parakeet.
 enum TranscriptionEngine: String, CaseIterable, Identifiable {
     case cloud
+    case cohere
     case parakeet
 
     static let storageKey = "transcription_engine"
     static let parakeetModelName = "parakeet-tdt-0.6b-v3"
+    static let cohereModelName = "cohere-transcribe-2.0"
 
     var id: String { rawValue }
 
@@ -19,6 +21,7 @@ enum TranscriptionEngine: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .cloud: return "En la nube"
+        case .cohere: return "En tu Mac (Cohere Transcribe 2)"
         case .parakeet: return "En tu Mac (Parakeet)"
         }
     }
@@ -27,6 +30,8 @@ enum TranscriptionEngine: String, CaseIterable, Identifiable {
         switch self {
         case .cloud:
             return "Envía el audio al proveedor configurado (Groq con Whisper large-v3). Respeta tu vocabulario."
+        case .cohere:
+            return "Cohere Transcribe 2 transcribe en local mientras hablas, sin cuota y con calidad de Superwhisper."
         case .parakeet:
             return "Parakeet TDT 0.6B v3 transcribe sin conexión y sin enviar tu audio. La primera vez descarga unos 600 MB."
         }

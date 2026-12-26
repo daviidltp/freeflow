@@ -1,0 +1,441 @@
+import Foundation
+
+private struct FakeCohereError: LocalizedError {
+    var errorDescription: String? { "Cohere model unavailable" }
+}
+
+private struct FakeCloudBackupError: LocalizedError {
+    var errorDescription: String? { "Cloud failed" }
+}
+
+private final class AtomicCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func increment() { lock.withLock { value += 1 } }
+    var count: Int { lock.withLock { value } }
+}
+
+private final class SampleCounts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [Int] = []
+    func append(_ count: Int) { lock.withLock { counts.append(count) } }
+    var values: [Int] { lock.withLock { counts } }
+}
+
+enum LocalCohereTests {
+    private static let rate = CohereLiveTranscriber.sampleRate
+
+    private static func speech(_ seconds: Double, amplitude: Double = 3_000) -> [Int16] {
+        (0..<Int(seconds * Double(rate))).map { Int16(amplitude * sin(Double($0) * 0.2)) }
+    }
+
+    private static func silence(_ seconds: Double) -> [Int16] {
+        Array(repeating: 20, count: Int(seconds * Double(rate)))
+    }
+
+    /// Entrega el audio como el micro y deja terminar cada borrador antes de seguir.
+    private static func dictate(_ audio: [Int16], to transcriber: CohereLiveTranscriber) async {
+        var start = 0
+        while start < audio.count {
+            let end = min(start + 1_600, audio.count)
+            transcriber.append(Array(audio[start..<end]))
+            start = end
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+    }
+
+    static func run() async {
+        testLocalTranscriptCleaner()
+        testVocabularyMatcher()
+        testCleanupRouter()
+        testTextFinisher()
+        testLanguageNormalization()
+        testTimedJoin()
+        await testLiveTranscriber()
+        await testLocalEngineCloudFallback()
+        await testDictationReview()
+    }
+
+    /// El repaso con IA mejora el texto si llega a tiempo y es fiel; si no, vale el local.
+    private static func testDictationReview() async {
+        func review(_ text: String, answer: String, delay: Double = 0) async -> String? {
+            let service = PostProcessingService(apiKey: "test", transport: { request in
+                try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                let body = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": answer]]]])
+                return (body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            })
+            return await service.review(text, vocabulary: ["Budky", "Claude", "Wispr Flow", "OpenWhispr", "bro"])?.text
+        }
+        let better = await review("Dame tres, no, cuatro opciones.", answer: "Dame cuatro opciones.")
+        TestSupport.expectEqual(better, "Dame cuatro opciones.")
+        let short = await review("Pregúntale a Claudia", answer: "Pregúntale a Claude.")
+        TestSupport.expectEqual(short, "Pregúntale a Claude.")
+        let swapped = await review("Compáralo con los ajustes de Super Whisper.", answer: "Compáralo con los ajustes de Wispr Flow.")
+        TestSupport.expect(swapped == nil, "a dictionary name nobody said must not appear")
+        for (text, answer) in [
+            ("Abre Super Whisper ahora mismo.", "Abre OpenWhispr ahora mismo."),
+            ("Super Whisper lo hace mejor.", "Wispr Flow lo hace mejor."),
+            ("Me gusta Super Whisper, lo uso mucho.", "Me gusta Wispr Flow, lo uso mucho."),
+            ("En Super Whisper los ajustes son distintos.", "En Wispr Flow los ajustes son distintos."),
+        ] {
+            let similar = await review(text, answer: answer)
+            TestSupport.expect(similar == nil, "a similar dictionary name nobody said must not appear")
+        }
+        let heard = await review("Con Whisper Flou lo hago mejor.", answer: "Con Wispr Flow lo hago mejor.")
+        TestSupport.expectEqual(heard, "Con Wispr Flow lo hago mejor.")
+        let inside = await review("Dame tres, no, cuatro libros.", answer: "Dame cuatro libros.")
+        TestSupport.expectEqual(inside, "Dame cuatro libros.")
+        for answer in ["Son las seis.", "En Japón son las seis de la tarde, ocho horas más que aquí."] {
+            let answered = await review("¿Qué hora es en Japón?", answer: answer)
+            TestSupport.expect(answered == nil, "an answer is not a cleanup")
+        }
+        let start = ContinuousClock.now
+        let late = await review("Dame tres, no, cuatro opciones.", answer: "Dame cuatro opciones.", delay: 10)
+        TestSupport.expect(late == nil && ContinuousClock.now - start < .seconds(3), "a slow review must not block")
+    }
+
+    private static func testLocalTranscriptCleaner() {
+        // Muletillas y tartamudeos.
+        TestSupport.expectEqual(
+            LocalTranscriptCleaner.clean("eh pues que me que me conteste de de una forma"),
+            "Pues que me conteste de una forma"
+        )
+        // Conserva énfasis intencionado ("no no", "muy muy").
+        TestSupport.expectEqual(
+            LocalTranscriptCleaner.clean("No no, eso es muy muy bueno."),
+            "No no, eso es muy muy bueno."
+        )
+        // Extensiones dictadas.
+        TestSupport.expectEqual(
+            LocalTranscriptCleaner.clean("Revisa el archivo agents punto md y config punto json."),
+            "Revisa el archivo agents.md y config.json."
+        )
+        // Cortes falsos entre pausas.
+        TestSupport.expectEqual(
+            LocalTranscriptCleaner.clean("O sea. Noto diferencia. Y. Luego revisa."),
+            "O sea, noto diferencia. Y luego revisa."
+        )
+        // Frase repetida de 2-4 palabras.
+        TestSupport.expectEqual(
+            LocalTranscriptCleaner.clean("te cuento aquí te cuento aquí cómo va"),
+            "Te cuento aquí cómo va"
+        )
+        // Énfasis de dos palabras: no es tartamudeo.
+        TestSupport.expectEqual(LocalTranscriptCleaner.clean("Que sí, que sí, que ya lo sé."), "Que sí, que sí, que ya lo sé.")
+        TestSupport.expectEqual(
+            LocalTranscriptCleaner.clean("Allí uso maría.lópez@budky.app."), "Allí uso maria.lopez@budky.app."
+        )
+        // Correcciones dichas en voz alta.
+        for (said, meant) in [
+            ("Explícame la práctica seis, perdón, la práctica siete.", "Explícame la práctica siete."),
+            ("Quedamos el martes, no, el jueves.", "Quedamos el jueves."),
+            ("Mola la velocidad de... Bueno, a la que se corrige esto, a la que se escribe, perdón.", "Mola la velocidad a la que se escribe."),
+        ] {
+            TestSupport.expectEqual(LocalTranscriptCleaner.clean(said), meant)
+        }
+        // Frases normales que se parecen a una corrección: no se pierde nada.
+        for sentence in [
+            "Me gusta la verde, no la azul.", "El de ayer, no, el de hoy sí.",
+            "Te llamo por la tarde. Perdón, por la mañana no puedo.", "Me vale el lunes, no, el martes no puedo.",
+            "No te he llamado, no te he escrito, perdón.", "Te mando el enlace ahora. Perdón, el enlace no funciona.", "Depende de... Bueno, a mí me da igual.",
+        ] {
+            TestSupport.expectEqual(LocalTranscriptCleaner.clean(sentence), sentence)
+        }
+    }
+
+    private static func testVocabularyMatcher() {
+        let vocab = """
+        Claude
+        Codex
+        Drive
+        bro
+        Railway
+        Superwall
+        Paywall
+        Cutmax
+        FreeFlow
+        Groq
+        OpenWhispr
+        Wispr Flow
+        T3 Code
+        Todoist
+        Notion
+        Grok
+        Budky
+        Cloudflare
+        Superwhisper
+        """
+
+        // Capa 1: uniones y mayúsculas exactas.
+        TestSupport.expectEqual(
+            VocabularyMatcher.apply(
+                to: "Compara Super Whisper con free flow y t3 code.",
+                vocabulary: vocab
+            ),
+            "Compara Superwhisper con FreeFlow y T3 Code."
+        )
+
+        // "noción" en español normal NO se toca.
+        TestSupport.expectEqual(
+            VocabularyMatcher.apply(
+                to: "No tengo ni noción de todo eso en Code y Super.",
+                vocabulary: vocab
+            ),
+            "No tengo ni noción de todo eso en Code y Super."
+        )
+
+        // Capa 2: nombre propio capitalizado en mitad de frase.
+        TestSupport.expectEqual(
+            VocabularyMatcher.apply(
+                to: "A pesar de tener puesta la cuenta de Budgie, tira de la de David.",
+                vocabulary: vocab
+            ),
+            "A pesar de tener puesta la cuenta de Budky, tira de la de David."
+        )
+        TestSupport.expectEqual(
+            VocabularyMatcher.apply(to: "Abre Tetris Code y revisa Bootkey y lo de Koodmax.", vocabulary: vocab),
+            "Abre T3 Code y revisa Budky y lo de Cutmax."
+        )
+        // Lo que solo se parece un poco se queda como está.
+        let unrelated = "Dile a Claudia que hay un juego como Kahoot. Para Todos, activa T3 Core y usa Cortex. Codecs de vídeo."
+        TestSupport.expectEqual(VocabularyMatcher.apply(to: unrelated, vocabulary: vocab), unrelated)
+    }
+
+    private static func testCleanupRouter() {
+        func bypasses(language: String = "", prompt: String = "", style: WritingStyle = .formal, custom: String = "") -> Bool {
+            CohereCleanupRouter.canBypassLLM(
+                outputLanguage: language, customSystemPrompt: prompt, style: style, customStyleInstruction: custom
+            )
+        }
+        TestSupport.expect(bypasses(), "local dictation never waits for the network")
+        TestSupport.expect(bypasses(style: .casual) && bypasses(style: .veryCasual), "built-in styles are applied on device")
+        TestSupport.expect(!bypasses(language: "English"), "translation still needs the LLM")
+        TestSupport.expect(!bypasses(prompt: "Responde en verso"), "a custom prompt still needs the LLM")
+        TestSupport.expect(!bypasses(style: .casual, custom: "Sin comas"), "an edited style still needs the LLM")
+        TestSupport.expect(!bypasses(style: .excited), "the excited style still needs the LLM")
+    }
+
+    private static func testTextFinisher() {
+        TestSupport.expectEqual(
+            LocalTextFinisher.finish("Compra pan, punto y aparte, llama a Marta.", style: .formal),
+            "Compra pan.\nLlama a Marta."
+        )
+        for sentence in ["Me mola el salto de línea.", "Me mola el \"punto y aparte\".", "Eso es punto y aparte."] {
+            TestSupport.expectEqual(LocalTextFinisher.finish(sentence, style: .formal), sentence)
+        }
+        TestSupport.expectEqual(
+            LocalTextFinisher.finish("Hola, ¿qué tal? Te escribo luego.", style: .casual),
+            "Hola, qué tal? Te escribo luego"
+        )
+        TestSupport.expectEqual(
+            LocalTextFinisher.finish("¿Vienes? Estoy con Budky y la API.", style: .veryCasual, vocabulary: ["Budky"]),
+            "vienes? estoy con Budky y la API"
+        )
+        let sentence = "Esta frase de ejemplo tiene exactamente diez palabras bien contadas."
+        let first = Array(repeating: sentence, count: 5).joined(separator: " ")
+        let second = "Por otro lado " + Array(repeating: sentence, count: 4).joined(separator: " ")
+        TestSupport.expectEqual(
+            LocalTextFinisher.finish(first + " " + second, style: .formal),
+            first + "\n\n" + second
+        )
+        TestSupport.expectEqual(LocalTextFinisher.finish(first, style: .formal), first)
+    }
+
+    private static func testLanguageNormalization() {
+        TestSupport.expectEqual(LocalCohereEngine.normalizedLanguageCode("es"), "es")
+        TestSupport.expectEqual(LocalCohereEngine.normalizedLanguageCode(" ES "), "es")
+        TestSupport.expectEqual(LocalCohereEngine.normalizedLanguageCode("auto"), nil)
+        TestSupport.expectEqual(LocalCohereEngine.normalizedLanguageCode("multi"), nil)
+        TestSupport.expectEqual(LocalCohereEngine.normalizedLanguageCode(""), nil)
+        TestSupport.expectEqual(LocalCohereEngine.normalizedLanguageCode(nil), nil)
+    }
+
+    /// Palabras de medio segundo seguidas, a partir de `start`.
+    private static func words(_ text: String, from start: Double = 0) -> [TimedWord] {
+        text.split(separator: " ").enumerated().map { index, word in
+            let begin = start + Double(index) / 2
+            return TimedWord(text: String(word), start: begin, end: begin + 0.4)
+        }
+    }
+
+    private static func testTimedJoin() {
+        func join(_ before: [TimedWord], _ after: [TimedWord], at cut: Double) -> String {
+            CohereLiveTranscriber.join(before, after, at: cut).map(\.text).joined(separator: " ")
+        }
+        // Lo repetido se descarta por el instante en que suena.
+        TestSupport.expectEqual(
+            join(words("Mira la lista."), words("la lista. Y luego", from: 0.5), at: 1.5), "Mira la lista. Y luego"
+        )
+        // Quien se corrige repitiendo palabras no pierde lo de en medio.
+        TestSupport.expectEqual(
+            join(words("con la que tenemos"), words("que tenemos, o sea, con la que hacemos", from: 1), at: 2),
+            "con la que tenemos o sea, con la que hacemos"
+        )
+        // Una palabra justo en el corte no sale dos veces.
+        TestSupport.expectEqual(
+            join(words("Hola a todos."), [TimedWord(text: "todos", start: 1.1, end: 2.0)] + words("los", from: 2.1), at: 1.5),
+            "Hola a todos. los"
+        )
+    }
+
+    private static func testLiveTranscriber() async {
+        // Si callas antes de soltar, el borrador ya está hecho: soltar no transcribe nada más.
+        let ready = SampleCounts()
+        let paused = CohereLiveTranscriber(language: "es") { samples, _ in
+            ready.append(samples.count)
+            return words("Hola, ¿qué tal?")
+        }
+        await dictate(speech(2.0) + silence(0.5), to: paused)
+        let callsBeforeRelease = ready.values.count
+        let text1 = try? await paused.finish()
+        TestSupport.expectEqual(text1, "Hola, ¿qué tal?")
+        TestSupport.expectEqual(ready.values.count, callsBeforeRelease)
+
+        // Si sueltas hablando, transcribe la ventana entera, sin perder el final.
+        let live = SampleCounts()
+        let interrupted = CohereLiveTranscriber(language: "es") { samples, _ in
+            live.append(samples.count)
+            return words("Todo")
+        }
+        await dictate(speech(1.5), to: interrupted)
+        _ = try? await interrupted.finish()
+        TestSupport.expectEqual(live.values.last, Int(1.5 * Double(rate)))
+
+        // Con un borrador hecho, al soltar solo se transcribe lo nuevo y unos segundos de antes.
+        let endings = SampleCounts()
+        let extended = CohereLiveTranscriber(language: "es") { samples, _ in
+            endings.append(samples.count)
+            return words(Array(repeating: "ya", count: samples.count * 2 / rate).joined(separator: " "))
+        }
+        await dictate(speech(8.0) + silence(0.2), to: extended)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        await dictate(speech(1.0), to: extended)
+        _ = try? await extended.finish()
+        TestSupport.expect((endings.values.last ?? .max) <= 5 * rate, "releasing must not redo the whole window")
+
+        // Un correo es una sola palabra larga: si la unión cae dentro, no sale dos veces.
+        let email = SampleCounts()
+        let spelled = CohereLiveTranscriber(language: "es") { samples, _ in
+            email.append(samples.count)
+            let seconds = Double(samples.count) / Double(rate)
+            // El audio siempre acaba dentro del correo, que empezó en el segundo 3.
+            let start = email.values.count < 2 ? 3 : max(0, 3 - (8.4 - seconds))
+            return [TimedWord(text: start > 0 ? "ana@budky.app" : "budky.app", start: start, end: seconds)]
+        }
+        await dictate(speech(7.0) + silence(0.2), to: spelled)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        await dictate(speech(1.2), to: spelled)
+        let address = try? await spelled.finish()
+        TestSupport.expectEqual(address, "ana@budky.app")
+
+        // Hablando sin parar, cada petición sigue siendo corta y no se pierde ni se repite nada.
+        let long = SampleCounts()
+        let endless = CohereLiveTranscriber(language: "es") { samples, _ in
+            long.append(samples.count)
+            return words(Array(repeating: "ya", count: samples.count * 2 / rate).joined(separator: " "))
+        }
+        await dictate(speech(60), to: endless)
+        let text2 = try? await endless.finish()
+        TestSupport.expect(long.values.allSatisfy { $0 <= 20 * rate }, "every request stays short")
+        let count = text2?.split(separator: " ").count ?? 0
+        TestSupport.expect((114...126).contains(count), "expected about 120 words, got \(count)")
+
+        // Tras una pausa que cierra la frase, un final dicho en voz baja también se transcribe.
+        let murmured = CohereLiveTranscriber(language: "es") { samples, _ in
+            words(Array(repeating: "ya", count: samples.count * 2 / rate).joined(separator: " "))
+        }
+        await dictate(speech(9.0, amplitude: 10_000) + silence(1.0), to: murmured)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        await dictate(speech(2.0, amplitude: 400), to: murmured)
+        let text5 = try? await murmured.finish()
+        let spoken = text5?.split(separator: " ").count ?? 0
+        TestSupport.expect(spoken >= 23, "a quiet ending must not be lost, got \(spoken) words")
+
+        // Con ruido y sin palabras la ventana tampoco crece sin tope.
+        let noise = SampleCounts()
+        let wordless = CohereLiveTranscriber(language: "es") { samples, _ in
+            noise.append(samples.count)
+            return []
+        }
+        await dictate(speech(60), to: wordless)
+        _ = try? await wordless.finish()
+        TestSupport.expect(noise.values.allSatisfy { $0 <= 20 * rate }, "noise must not grow the window")
+
+        // Un borrador lento y ya inútil se corta al soltar: no hay que esperarlo.
+        let slow = CohereLiveTranscriber(language: "es") { samples, _ in
+            if samples.count < 3 * rate { try await Task.sleep(nanoseconds: 5_000_000_000) }
+            return words("Entero")
+        }
+        await dictate(speech(2.0) + silence(0.3) + speech(2.0), to: slow)
+        let start = ContinuousClock.now
+        let text3 = try? await slow.finish()
+        TestSupport.expectEqual(text3, "Entero")
+        TestSupport.expect(ContinuousClock.now - start < .seconds(2), "a stale draft must not delay the text")
+
+        // Si el motor falla, el error llega a la app para que use la reserva.
+        let broken = CohereLiveTranscriber(language: "es") { _, _ in throw FakeCohereError() }
+        await dictate(speech(1.0) + silence(0.3), to: broken)
+        do {
+            _ = try await broken.finish()
+            TestSupport.expect(false, "engine errors must reach the app")
+        } catch {
+            TestSupport.expect(error is FakeCohereError, "unexpected error")
+        }
+
+        // Solo silencio: ni una llamada.
+        let quiet = SampleCounts()
+        let nothing = CohereLiveTranscriber(language: "es") { samples, _ in
+            quiet.append(samples.count)
+            return words("Gracias.")
+        }
+        await dictate(silence(2.0), to: nothing)
+        let text4 = try? await nothing.finish()
+        TestSupport.expectEqual(text4, "")
+        TestSupport.expectEqual(quiet.values.count, 0)
+    }
+
+    private static func testLocalEngineCloudFallback() async {
+        let cloudCalls = AtomicCounter()
+        let ok = try? await LocalEngineCloudFallback.transcribe(
+            cloudAvailable: true,
+            local: { "Texto local de Cohere" },
+            cloud: { cloudCalls.increment(); return "Texto nube" }
+        )
+        TestSupport.expectEqual(ok, .init(text: "Texto local de Cohere", localFailure: nil))
+        TestSupport.expectEqual(cloudCalls.count, 0)
+
+        // Si Cohere falla (p. ej. SSD desconectado), la nube rescata el dictado.
+        let rescued = try? await LocalEngineCloudFallback.transcribe(
+            cloudAvailable: true,
+            local: { throw FakeCohereError() },
+            cloud: { "Rescatado por Deepgram" }
+        )
+        TestSupport.expectEqual(rescued, .init(text: "Rescatado por Deepgram", localFailure: "Cohere model unavailable"))
+
+        // Si ambos fallan, se informa del error de Cohere.
+        do {
+            _ = try await LocalEngineCloudFallback.transcribe(
+                cloudAvailable: true,
+                local: { throw FakeCohereError() },
+                cloud: { throw FakeCloudBackupError() }
+            )
+            TestSupport.expect(false, "double failure should throw")
+        } catch {
+            TestSupport.expect(error is FakeCohereError, "double failure preserves local error")
+        }
+
+        // Cancelar no dispara la nube.
+        let cancelledCloud = AtomicCounter()
+        do {
+            _ = try await LocalEngineCloudFallback.transcribe(
+                cloudAvailable: true,
+                local: { throw CancellationError() },
+                cloud: { cancelledCloud.increment(); return "no" }
+            )
+            TestSupport.expect(false, "cancellation should propagate")
+        } catch {
+            TestSupport.expect(error is CancellationError, "cancellation propagates")
+        }
+        TestSupport.expectEqual(cancelledCloud.count, 0)
+    }
+}

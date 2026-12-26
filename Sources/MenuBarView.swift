@@ -228,6 +228,7 @@ struct MenuBarView: View {
                 Divider()
                 Button("Customize…") {
                     appState.selectedSettingsTab = .settings
+                    appState.selectedSettingsPage = .shortcuts
                     NotificationCenter.default.post(name: .showSettings, object: nil)
                 }
             }
@@ -272,6 +273,7 @@ struct MenuBarView: View {
                 Divider()
                 Button("Customize…") {
                     appState.selectedSettingsTab = .settings
+                    appState.selectedSettingsPage = .shortcuts
                     NotificationCenter.default.post(name: .showSettings, object: nil)
                 }
             }
@@ -316,6 +318,7 @@ struct MenuBarView: View {
                 Divider()
                 Button("Customize…") {
                     appState.selectedSettingsTab = .settings
+                    appState.selectedSettingsPage = .shortcuts
                     NotificationCenter.default.post(name: .showSettings, object: nil)
                 }
             }
