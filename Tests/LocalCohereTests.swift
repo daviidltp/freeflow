@@ -53,10 +53,55 @@ enum LocalCohereTests {
         testTimedJoin()
         await testLiveTranscriber()
         await testLocalEngineCloudFallback()
+        testDictationFormat()
         await testDictationReview()
     }
 
     /// El repaso con IA mejora el texto si llega a tiempo y es fiel; si no, vale el local.
+    private static func testDictationFormat() {
+        let spoken = "Lista de la compra, uno, bacon, dos, plátanos, tres, queso"
+        let list = "Lista de la compra:\n1. Bacon\n2. Plátanos\n3. Queso"
+        TestSupport.expectEqual(LocalTextFinisher.finish(heard: spoken, style: .formal, cleanup: .clean), list)
+        TestSupport.expectEqual(LocalTextFinisher.finish(heard: spoken, style: .formal, cleanup: .verbatim), spoken)
+        TestSupport.expectEqual(LocalTextFinisher.finish(heard: spoken, style: .formal, cleanup: .noFillers), spoken)
+        TestSupport.expectEqual(DictationFormat.numberedList("Lista de la compra: 1. bacon, 2. plátanos, 3. queso"), list)
+        TestSupport.expectEqual(DictationFormat.numberedList(list), list)
+        TestSupport.expectEqual(DictationFormat.numberedList("Lista de la compra, uno, bacon, dos, plátanos y tres, queso"), list)
+        let long = "Lista, uno, pan, dos, té, tres, sal, cuatro, café, cinco, fruta, seis, agua, siete, leche, ocho, arroz, nueve, ajo, diez, queso, once, uvas y doce, cacao"
+        TestSupport.expectEqual(DictationFormat.listMarkers(DictationFormat.numberedList(long)), Array(1...12))
+        let spaced = list.replacingOccurrences(of: ":\n", with: ":\n\n")
+        TestSupport.expectEqual(DictationReview.accepted(spaced, for: list, vocabulary: []), spaced)
+        TestSupport.expectEqual(DictationReview.accepted("16:30", for: "¿Qué hora es?", vocabulary: []), nil)
+        TestSupport.expectEqual(DictationReview.accepted(spoken, for: list, vocabulary: []), nil)
+        TestSupport.expectEqual(DictationReview.accepted(list, for: list, vocabulary: []), list)
+        for sentence in ["Tengo dos perros y tres gatos.", "Lista de la compra, dos huevos, tres patatas.",
+                         "Uno, dos, tres.", "Lista, uno, pan, tres, queso.", "Uno de cada dos, tres veces."] {
+            TestSupport.expectEqual(DictationFormat.numberedList(sentence), sentence)
+        }
+        TestSupport.expectEqual(DictationFormat.standaloneAmount("Veinticinco euros"), "25 €")
+        TestSupport.expectEqual(DictationFormat.standaloneAmount("Quince por ciento"), "15 %")
+        TestSupport.expectEqual(DictationFormat.standaloneAmount("Debo quince euros"), nil)
+        for (spoken, formatted) in [
+            ("Primero, pan, segundo, leche, tercero, queso, cuarto, fruta", "1. Pan\n2. Leche\n3. Queso\n4. Fruta"),
+            ("Cuatro y cuarto de la tarde", "16:15"), ("Cuatro de la tarde", "16:00"),
+            ("Cuatro y media", "4:30"), ("Doce y media del mediodía", "12:30"),
+            ("De diez de la mañana a dos de la tarde", "De 10:00 a 14:00"),
+            ("Treinta y un euros", "31 €"), ("El treinta y un por ciento", "El 31 %"),
+            ("Treinta y un euros con cincuenta", "31,50 €"), ("Son mil euros", "Son 1.000 €"),
+            ("Cuatro y media de la tarde", "16:30"), ("Veintiún euros", "21 €"),
+            ("De cuatro y media a seis y media de la tarde", "De 16:30 a 18:30"),
+            ("Veinticinco euros con cincuenta", "25,50 €"), ("Diez euros y quince por ciento", "10 € y 15 %"),
+            ("Veinticinco euros", "25 €"), ("El quince por ciento", "El 15 %"),
+            ("A las cuatro y media de la tarde", "A las 16:30"),
+            ("Ana arroba ejemplo punto com", "ana@ejemplo.com"),
+            ("Hola Ángel, he terminado, un abrazo, David", "Hola Ángel,\n\nHe terminado.\n\nUn abrazo,\nDavid"),
+            ("Tengo tres tareas, llamar, comprar y estudiar", "Tengo tres tareas:\n- Llamar\n- Comprar\n- Estudiar"),
+            ("Ya está listo. Por cierto, mañana voy.", "Ya está listo.\n\nPor cierto, mañana voy.")
+        ] {
+            TestSupport.expectEqual(DictationReview.accepted(formatted, for: spoken, vocabulary: []), formatted)
+        }
+    }
+
     private static func testDictationReview() async {
         func review(_ text: String, answer: String, delay: Double = 0) async -> String? {
             let service = PostProcessingService(apiKey: "test", transport: { request in
