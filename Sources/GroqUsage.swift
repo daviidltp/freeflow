@@ -16,10 +16,13 @@ struct GroqRateLimitSnapshot: Codable, Equatable {
     let resetSeconds: Double?
     let capturedAt: Date
 
-    /// Peticiones restantes ahora: si el día ya se reinició, vuelve al límite completo.
+    /// Cada cuánto devuelve Groq una petición: con 100 al día, una cada 14 minutos y 24 segundos.
+    var secondsPerRequest: Double { 86_400 / Double(max(limitRequests, 1)) }
+
+    /// Peticiones restantes ahora, contando las que Groq ha ido devolviendo desde la lectura.
     func remaining(at now: Date = Date()) -> Int {
-        guard let resetSeconds, now >= capturedAt.addingTimeInterval(resetSeconds) else { return remainingRequests }
-        return limitRequests
+        let returned = Int(max(0, now.timeIntervalSince(capturedAt)) / secondsPerRequest)
+        return min(limitRequests, max(0, remainingRequests) + returned)
     }
 
     func secondsUntilReset(at now: Date = Date()) -> Double? {
@@ -68,10 +71,16 @@ final class GroqUsageStore: ObservableObject {
     private static let storageKey = "groq_rate_limit_snapshot"
 
     @Published private(set) var snapshot: GroqRateLimitSnapshot?
+    /// Última lectura de cada modelo de limpieza: Groq lleva la cuota de cada uno por separado.
+    @Published private(set) var cleanup: [String: GroqRateLimitSnapshot] = [:]
+    private static let cleanupStorageKey = "groq_cleanup_rate_limits"
 
     init() {
         if let data = UserDefaults.standard.data(forKey: Self.storageKey) {
             snapshot = try? JSONDecoder().decode(GroqRateLimitSnapshot.self, from: data)
+        }
+        if let data = UserDefaults.standard.data(forKey: Self.cleanupStorageKey) {
+            cleanup = (try? JSONDecoder().decode([String: GroqRateLimitSnapshot].self, from: data)) ?? [:]
         }
     }
 
@@ -83,6 +92,18 @@ final class GroqUsageStore: ObservableObject {
             self.snapshot = snapshot
             if let data = try? JSONEncoder().encode(snapshot) {
                 UserDefaults.standard.set(data, forKey: Self.storageKey)
+            }
+        }
+    }
+
+    /// Lo mismo para una respuesta de limpieza, también si es un 429.
+    func record(cleanup response: HTTPURLResponse, host: String?, model: String) {
+        guard host?.lowercased() == "api.groq.com",
+              let snapshot = GroqRateLimitParser.snapshot(header: { response.value(forHTTPHeaderField: $0) }) else { return }
+        DispatchQueue.main.async {
+            self.cleanup[model] = snapshot
+            if let data = try? JSONEncoder().encode(self.cleanup) {
+                UserDefaults.standard.set(data, forKey: Self.cleanupStorageKey)
             }
         }
     }

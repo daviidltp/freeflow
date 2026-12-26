@@ -205,6 +205,7 @@ Behavior:
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let (data, response) = try await transport(request)
         guard let http = response as? HTTPURLResponse else { throw PostProcessingError.invalidResponse("No HTTP response") }
+        GroqUsageStore.shared.record(cleanup: http, host: URL(string: baseURL)?.host, model: model)
         if http.statusCode == 429 {
             let cooldown = LLMCooldownManager.rateLimitCooldown(from: http)
             await LLMCooldownManager.shared.setCooldown(
@@ -621,6 +622,7 @@ Model: \(model)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw PostProcessingError.invalidResponse("No HTTP response")
         }
+        GroqUsageStore.shared.record(cleanup: httpResponse, host: URL(string: baseURL)?.host, model: model)
         CleanupTokenBudget.record(httpResponse)
 
         guard httpResponse.statusCode == 200 else {
@@ -760,6 +762,7 @@ Model: \(model)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw PostProcessingError.invalidResponse("No HTTP response")
         }
+        GroqUsageStore.shared.record(cleanup: httpResponse, host: URL(string: baseURL)?.host, model: model)
 
         guard httpResponse.statusCode == 200 else {
             // Same 429 handling as process(): register the cooldown for whichever model
@@ -952,6 +955,7 @@ Model: \(model)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw PostProcessingError.invalidResponse("No HTTP response")
         }
+        GroqUsageStore.shared.record(cleanup: httpResponse, host: URL(string: baseURL)?.host, model: model)
         guard httpResponse.statusCode == 200 else {
             if httpResponse.statusCode == 429 {
                 let cooldown = LLMCooldownManager.rateLimitCooldown(from: httpResponse)
