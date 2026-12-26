@@ -74,18 +74,14 @@ enum DictationReview {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned == DictationFormat.standaloneAmount(text) { return cleaned }
         // No perder al repasar los elementos que ya separó el Mac.
-        if text.contains("\n2. ") {
-            let lines = cleaned.components(separatedBy: "\n")
-            for (index, line) in text.components(separatedBy: "\n").enumerated() {
-                guard let dot = line.firstIndex(of: "."), Int(line[..<dot]) != nil else { continue }
-                guard lines.indices.contains(index), lines[index].hasPrefix(line[...dot] + " ") else { return nil }
-            }
-        }
-        let before = wordCount(text), after = wordCount(cleaned)
+        let originalMarkers = DictationFormat.listMarkers(text)
+        if originalMarkers.count >= 2, DictationFormat.listMarkers(cleaned) != originalMarkers { return nil }
+        let comparison = DictationFormat.comparisonText(text, answer: cleaned)
+        let before = wordCount(comparison), after = wordCount(cleaned)
         guard after > 0, after * 5 >= before * 2, after <= before + 3 else { return nil }
         // Un nombre del diccionario que nadie ha dicho ("Superwhisper" -> "Wispr Flow").
         // Por palabras enteras: "libros" no contiene "bro".
-        let spoken = Set(words(text)), written = words(cleaned)
+        let spoken = Set(words(comparison)), written = words(cleaned)
         let sentence = " \(written.joined(separator: " ")) "
         guard vocabulary.allSatisfy({
             !sentence.contains(" \(words($0).joined(separator: " ")) ") || VocabularyMatcher.isHeard($0, in: text)
