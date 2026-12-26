@@ -127,11 +127,6 @@ private struct PendingClipboardRestore {
     let writtenTranscript: String
 }
 
-private struct TranscriptCommandParsingResult {
-    let transcript: String
-    let shouldPressEnterAfterPaste: Bool
-}
-
 private enum CommandInvocation: String {
     case automatic
     case manual
@@ -223,7 +218,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private let preserveClipboardStorageKey = "preserve_clipboard"
     private let preserveExactWordingStorageKey = "preserve_exact_wording"
     private let keepDictationInClipboardHistoryStorageKey = "keep_dictation_in_clipboard_history"
-    private let pressEnterVoiceCommandStorageKey = "press_enter_voice_command_enabled"
     private let alertSoundsEnabledStorageKey = "alert_sounds_enabled"
     private let soundVolumeStorageKey = "sound_volume"
     private let voiceMacrosStorageKey = "voice_macros"
@@ -236,7 +230,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private let realtimeStreamingModelStorageKey = "realtime_streaming_model"
     private let dictationAudioInterruptionEnabledStorageKey = "dictation_audio_interruption_enabled"
     private let pasteAfterShortcutReleaseDelay: TimeInterval = 0.03
-    private let pressEnterAfterPasteDelay: TimeInterval = 0.08
     private let clipboardRestoreDelay: TimeInterval = 1.0
     let maxPipelineHistoryCount = 20
     static let defaultContextScreenshotMaxDimension = Int(AppContextService.defaultScreenshotMaxDimension)
@@ -279,9 +272,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
     static let defaultContextModel = "qwen/qwen3.8-27b"
     private static let deprecatedDefaultPostProcessingFallbackModel = "meta-llama/llama-4-scout-17b-16e-instruct"
     private static let deprecatedDefaultContextModel = "meta-llama/llama-4-scout-17b-16e-instruct"
-    private static let trailingPressEnterCommandPattern = try! NSRegularExpression(
-        pattern: #"(?i)(?:^|[ \t\r\n,;:\-]+)press[ \t\r\n]+enter[\s\p{P}]*$"#
-    )
 
     @Published var hasCompletedSetup: Bool {
         didSet {
@@ -552,12 +542,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    @Published var isPressEnterVoiceCommandEnabled: Bool {
-        didSet {
-            UserDefaults.standard.set(isPressEnterVoiceCommandEnabled, forKey: pressEnterVoiceCommandStorageKey)
-        }
-    }
-
     @Published var alertSoundsEnabled: Bool {
         didSet {
             UserDefaults.standard.set(alertSoundsEnabled, forKey: alertSoundsEnabledStorageKey)
@@ -744,9 +728,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let dictationAudioInterruptionEnabled = UserDefaults.standard.bool(
             forKey: dictationAudioInterruptionEnabledStorageKey
         )
-        let isPressEnterVoiceCommandEnabled = UserDefaults.standard.object(forKey: pressEnterVoiceCommandStorageKey) == nil
-            ? true
-            : UserDefaults.standard.bool(forKey: pressEnterVoiceCommandStorageKey)
         let soundVolume: Float = UserDefaults.standard.object(forKey: soundVolumeStorageKey) != nil
             ? UserDefaults.standard.float(forKey: soundVolumeStorageKey) : 1.0
         let alertSoundsEnabled = UserDefaults.standard.object(forKey: alertSoundsEnabledStorageKey) != nil
@@ -825,7 +806,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         self.liveSpeculativeCleanupEnabled = liveSpeculativeCleanupEnabled
         self.realtimeStreamingModel = realtimeStreamingModel
         self.dictationAudioInterruptionEnabled = dictationAudioInterruptionEnabled
-        self.isPressEnterVoiceCommandEnabled = isPressEnterVoiceCommandEnabled
         self.alertSoundsEnabled = alertSoundsEnabled
         self.soundVolume = soundVolume
         self.voiceMacros = initialMacros
@@ -1383,7 +1363,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     cloudFailure = transcriptResult.cloudFailure
                     localFailure = nil
                 }
-                let parsedTranscript = self.parsedTranscript(
+                let dictatedText = self.dictatedText(
                     rawTranscript,
                     heardLocally: heardLocally,
                     cleanup: self.styleChoice(
@@ -1402,7 +1382,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 )
                 let result: (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)
                 if self.transcriptionEngine == .cohere, localFailure == nil, let local = await self.finishLocally(
-                    parsedTranscript.transcript.trimmingCharacters(in: .whitespacesAndNewlines),
+                    dictatedText,
                     intent: restoredIntent,
                     appName: item.contextAppName,
                     bundleIdentifier: item.contextBundleIdentifier,
@@ -1412,7 +1392,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     result = local
                 } else {
                     result = await self.processTranscript(
-                        parsedTranscript.transcript,
+                        dictatedText,
                         intent: restoredIntent,
                         context: restoredContext,
                         postProcessingService: postProcessingService,
@@ -1426,11 +1406,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 finalTranscript = result.finalTranscript
                 processingStatus = Self.cloudFallbackStatus(
                     Self.localFallbackStatus(
-                        Self.statusMessage(
-                            for: result.outcome,
-                            parsedTranscript: parsedTranscript,
-                            isRetry: true
-                        ),
+                        result.outcome.statusMessage(isRetry: true),
                         cloudFailure: cloudFailure
                     ),
                     localFailure: localFailure
@@ -1444,7 +1420,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         capturedSelection: item.capturedSelection,
                         id: item.id,
                         timestamp: item.timestamp,
-                        rawTranscript: parsedTranscript.transcript,
+                        rawTranscript: dictatedText,
                         postProcessedTranscript: finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines),
                         postProcessingPrompt: postProcessingPrompt,
                         systemPrompt: item.systemPrompt,
@@ -2657,47 +2633,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         return strippedPunctuation.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func parseTranscriptCommands(
-        from transcript: String,
-        pressEnterCommandEnabled: Bool
-    ) -> TranscriptCommandParsingResult {
-        guard pressEnterCommandEnabled else {
-            return TranscriptCommandParsingResult(
-                transcript: transcript.trimmingCharacters(in: .whitespacesAndNewlines),
-                shouldPressEnterAfterPaste: false
-            )
-        }
-
-        let fullRange = NSRange(transcript.startIndex..<transcript.endIndex, in: transcript)
-        guard
-            let match = trailingPressEnterCommandPattern.firstMatch(in: transcript, range: fullRange),
-            let commandRange = Range(match.range, in: transcript)
-        else {
-            return TranscriptCommandParsingResult(
-                transcript: transcript.trimmingCharacters(in: .whitespacesAndNewlines),
-                shouldPressEnterAfterPaste: false
-            )
-        }
-
-        var strippedTranscript = transcript
-        strippedTranscript.removeSubrange(commandRange)
-
-        return TranscriptCommandParsingResult(
-            transcript: strippedTranscript.trimmingCharacters(in: .whitespacesAndNewlines),
-            shouldPressEnterAfterPaste: true
-        )
-    }
-
-    private static func statusMessage(
-        for outcome: TranscriptProcessingOutcome,
-        parsedTranscript: TranscriptCommandParsingResult,
-        isRetry: Bool = false
-    ) -> String {
-        let status = outcome.statusMessage(isRetry: isRetry)
-        guard parsedTranscript.shouldPressEnterAfterPaste else { return status }
-        return "\(status); detected press enter command"
-    }
-
     /// Deja constancia en el historial de que el texto salió de Parakeet porque la nube falló.
     private static func localFallbackStatus(_ status: String, cloudFailure: String?) -> String {
         guard let cloudFailure else { return status }
@@ -2809,18 +2744,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     /// El texto de Cohere llega ya limpio, salvo que el panel pida tocarlo menos: entonces se
     /// parte de lo que oyó. Las macros se buscan siempre en el limpio.
-    private func parsedTranscript(
-        _ cleaned: String, heardLocally: String?, cleanup: CleanupLevel
-    ) -> TranscriptCommandParsingResult {
-        let parsed = Self.parseTranscriptCommands(
-            from: cleaned, pressEnterCommandEnabled: isPressEnterVoiceCommandEnabled
-        )
-        guard let heardLocally, cleanup != .clean,
-              findMatchingMacro(for: parsed.transcript.trimmingCharacters(in: .whitespacesAndNewlines)) == nil
-        else { return parsed }
-        return Self.parseTranscriptCommands(
-            from: heardLocally, pressEnterCommandEnabled: isPressEnterVoiceCommandEnabled
-        )
+    private func dictatedText(_ cleaned: String, heardLocally: String?, cleanup: CleanupLevel) -> String {
+        let cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let heardLocally, cleanup != .clean, findMatchingMacro(for: cleaned) == nil else { return cleaned }
+        return heardLocally.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Termina en el Mac, sin IA, lo que ha oído el modelo de voz.
@@ -3200,12 +3127,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     }
                     let assistCleanup = Task { () -> (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)? in
                         guard let text = await assistText.value, !text.isEmpty else { return nil }
-                        let parsed = Self.parseTranscriptCommands(
-                            from: text,
-                            pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
-                        )
                         return await self.processTranscript(
-                            parsed.transcript,
+                            text.trimmingCharacters(in: .whitespacesAndNewlines),
                             intent: sessionIntent,
                             context: await contextTask.value,
                             postProcessingService: postProcessingService,
@@ -3284,16 +3207,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     }
                     let transcribedLocally = cloudFailure != nil
                     let timingTranscribed = ContinuousClock.now
-                    let cleanedTranscript = Self.parseTranscriptCommands(
-                        from: rawTranscript,
-                        pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
-                    )
                     try Task.checkCancellation()
-                    // Capture the parsed raw transcript as lastTranscript before
+                    // Capture the raw transcript as lastTranscript before
                     // post-processing runs. If anything after this throws or focus
                     // shifts mid-paste, the Paste Again shortcut still has the raw
                     // text instead of the previous dictation's stale value.
-                    let bootstrapTranscript = cleanedTranscript.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let bootstrapTranscript = rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !bootstrapTranscript.isEmpty {
                         await MainActor.run { [weak self] in
                             self?.lastTranscript = bootstrapTranscript
@@ -3312,27 +3231,26 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         windowTitle: appContext.windowTitle
                     ).cleanup
                     let isDictation = if case .dictation = sessionIntent { true } else { false }
-                    let parsedTranscript = self.parsedTranscript(
+                    let dictatedText = self.dictatedText(
                         rawTranscript, heardLocally: isDictation ? heardLocally : nil, cleanup: cleanup
                     )
                     let result: (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)
                     let assisted: Bool
-                    let trimmedParsedTranscript = parsedTranscript.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
                     let canUseLiveSpeculativeResolution: Bool = {
                         guard usedDeepgramStream,
                               !self.preserveExactWording,
                               cleanup == .clean,
                               case .dictation = sessionIntent,
                               self.outputLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                              !trimmedParsedTranscript.isEmpty,
-                              self.findMatchingMacro(for: trimmedParsedTranscript) == nil else {
+                              !dictatedText.isEmpty,
+                              self.findMatchingMacro(for: dictatedText) == nil else {
                             return false
                         }
                         return true
                     }()
 
                     if usedCohereLocal, let local = await self.finishLocally(
-                        trimmedParsedTranscript,
+                        dictatedText,
                         intent: sessionIntent,
                         appName: appContext.appName,
                         bundleIdentifier: appContext.bundleIdentifier,
@@ -3377,7 +3295,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         if let activeLiveCleaner {
                             do {
                                 let resolution = try await activeLiveCleaner.resolve(
-                                    finalRawTranscript: trimmedParsedTranscript,
+                                    finalRawTranscript: dictatedText,
                                     canSkipCleanShortTail: canSkipCleanShortTail,
                                     fallbackClean: { slice in
                                         try await postProcessingService.postProcess(
@@ -3404,23 +3322,23 @@ final class AppState: ObservableObject, @unchecked Sendable {
                                 os_log(.error, log: recordingLog, "Post-processing failed: %{public}@", error.localizedDescription)
                                 result = (
                                     self.applyingStyle(
-                                        VocabularyReplacements.applyStored(trimmedParsedTranscript), context: appContext
+                                        VocabularyReplacements.applyStored(dictatedText), context: appContext
                                     ),
                                     .postProcessingFailedFallback,
                                     ""
                                 )
                             }
-                        } else if canSkipCleanShortTail(trimmedParsedTranscript) {
+                        } else if canSkipCleanShortTail(dictatedText) {
                             result = (
                                 self.applyingStyle(
-                                    VocabularyReplacements.applyStored(trimmedParsedTranscript), context: appContext
+                                    VocabularyReplacements.applyStored(dictatedText), context: appContext
                                 ),
                                 .postProcessingSucceeded,
                                 "Model: fast-path\n\n[FastPath]\nClean short Deepgram stream bypassed redundant LLM call."
                             )
                         } else {
                             result = await self.processTranscript(
-                                parsedTranscript.transcript,
+                                dictatedText,
                                 intent: sessionIntent,
                                 context: appContext,
                                 postProcessingService: postProcessingService,
@@ -3435,7 +3353,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         assistCleanup.cancel()
                         assisted = false
                         result = await self.processTranscript(
-                            parsedTranscript.transcript,
+                            dictatedText,
                             intent: sessionIntent,
                             context: appContext,
                             postProcessingService: postProcessingService,
@@ -3467,7 +3385,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         screenAnalysis: ScreenAnalysisPreference.load(from: .standard),
                         app: appContext.appName,
                         audioSeconds: recordedSeconds,
-                        words: parsedTranscript.transcript.split(whereSeparator: { $0.isWhitespace }).count,
+                        words: dictatedText.split(whereSeparator: { $0.isWhitespace }).count,
                         transcriptionModel: loggedTranscriptionModel,
                         cleanupModel: DictationTimingLog.model(fromDebugPrompt: result.prompt),
                         transcription: timingStart.duration(to: timingTranscribed),
@@ -3486,14 +3404,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.lastContextWindowTitle = appContext.windowTitle ?? ""
                         self.lastContextSelectedText = appContext.selectedText ?? ""
                         self.lastContextLLMPrompt = appContext.contextPrompt ?? ""
-                        let trimmedRawTranscript = parsedTranscript.transcript
+                        let trimmedRawTranscript = dictatedText
                         let trimmedFinalTranscript = result.finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
                         let processingStatus = Self.cloudFallbackStatus(
                             Self.localFallbackStatus(
-                                Self.statusMessage(
-                                    for: result.outcome,
-                                    parsedTranscript: parsedTranscript
-                                ),
+                                result.outcome.statusMessage(),
                                 cloudFailure: cloudFailure
                             ),
                             localFailure: localFailure
@@ -3519,8 +3434,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.endCriticalDictationActivity()
                         self.debugStatusMessage = "Done"
                         let completionStatusText = self.preserveClipboard ? "Pasted at cursor!" : "Copied to clipboard!"
-                        let enterOnlyStatusText = "Pressed Enter"
-                        let shouldPressEnterAfterPaste = parsedTranscript.shouldPressEnterAfterPaste
 
                         let shouldPersistRawDictationFallback: Bool
                         switch result.outcome {
@@ -3532,23 +3445,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         }
 
                         if trimmedFinalTranscript.isEmpty {
-                            self.statusText = shouldPressEnterAfterPaste ? enterOnlyStatusText : "Nothing to transcribe"
+                            self.statusText = "Nothing to transcribe"
                             self.clearPendingOverlayDismissToken()
                             if !self.showPostTranscriptionUpdateReminderIfNeeded() {
                                 self.overlayManager.dismiss()
-                            }
-                            if shouldPressEnterAfterPaste {
-                                if useOriginalFieldInsertion {
-                                    if let textInsertionTarget {
-                                        self.pressEnterWhenShortcutReleased(target: textInsertionTarget)
-                                    } else {
-                                        let status = "Original field unavailable — Enter skipped"
-                                        self.statusText = status
-                                        self.scheduleReadyStatusReset(after: 3, matching: [status])
-                                    }
-                                } else {
-                                    self.pressEnterWhenShortcutReleased()
-                                }
                             }
                         } else {
                             self.statusText = completionStatusText
@@ -3563,7 +3463,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
                             self.insertTranscriptWhenShortcutReleased(
                                 trimmedFinalTranscript, target: textInsertionTarget,
-                                shouldPressEnter: shouldPressEnterAfterPaste,
                                 useOriginalField: useOriginalFieldInsertion
                             )
                         }
@@ -3571,7 +3470,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.audioRecorder.cleanup()
                         self.refreshAvailableMicrophonesIfNeeded()
 
-                        self.scheduleReadyStatusReset(after: 3, matching: [completionStatusText, "Nothing to transcribe", enterOnlyStatusText])
+                        self.scheduleReadyStatusReset(after: 3, matching: [completionStatusText, "Nothing to transcribe"])
                     }
                 } catch is CancellationError {
                     await MainActor.run {
@@ -4139,16 +4038,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// Delivers using the start-time mode and target; only definite non-insertion permits fallback paste.
     /// Unconfirmed writes leave recovery to Paste Again instead of risking a duplicate.
     private func insertTranscriptWhenShortcutReleased(
-        _ transcript: String, target: AppTextInsertionTarget?, shouldPressEnter: Bool, useOriginalField: Bool
+        _ transcript: String, target: AppTextInsertionTarget?, useOriginalField: Bool
     ) {
         guard useOriginalField else {
             let pendingRestore = writeTranscriptToPasteboard(transcript)
             pasteAtCursorWhenShortcutReleased {
-                if shouldPressEnter {
-                    self.pressEnterAfterPaste { self.restoreClipboardIfNeeded(pendingRestore) }
-                } else {
-                    self.restoreClipboardIfNeeded(pendingRestore)
-                }
+                self.restoreClipboardIfNeeded(pendingRestore)
             }
             return
         }
@@ -4189,11 +4084,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     return
                 }
                 finish(self.preserveClipboard ? "Pasted at cursor!" : "Copied to clipboard!")
-                if shouldPressEnter {
-                    self.pressEnterAfterPaste(target: target) { self.restoreClipboardIfNeeded(pendingRestore) }
-                } else {
-                    self.restoreClipboardIfNeeded(pendingRestore)
-                }
+                self.restoreClipboardIfNeeded(pendingRestore)
                 return
             }
             target.insert(
@@ -4208,7 +4099,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.restoreClipboardIfNeeded(pendingRestore)
                     }
                     finish("Inserted in original field")
-                    if shouldPressEnter { self.pressEnterAfterPaste(target: target) }
                 case .notInserted:
                     var pendingRestore: PendingClipboardRestore?
                     self.performAtTarget(target, action: {
@@ -4231,11 +4121,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             return
                         }
                         finish("Pasted in original field")
-                        if shouldPressEnter {
-                            self.pressEnterAfterPaste(target: target) { self.restoreClipboardIfNeeded(pendingRestore) }
-                        } else {
-                            self.restoreClipboardIfNeeded(pendingRestore)
-                        }
+                        self.restoreClipboardIfNeeded(pendingRestore)
                     }
                 case .unverified:
                     // An uncertain AX write may already have inserted the text. Never paste it again.
@@ -4403,25 +4289,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Posts Return to a PID, or globally when nil; targeted callers must authorize the field/session.
-    private func pressEnter(processIdentifier: pid_t? = nil) {
-        let source = CGEventSource(stateID: .hidSystemState)
-
-        let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true)
-        if let processIdentifier {
-            keyDown?.postToPid(processIdentifier)
-        } else {
-            keyDown?.post(tap: .cgSessionEventTap)
-        }
-
-        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false)
-        if let processIdentifier {
-            keyUp?.postToPid(processIdentifier)
-        } else {
-            keyUp?.post(tap: .cgSessionEventTap)
-        }
-    }
-
     /// Keeps trailing-space behavior identical for clipboard paste and Accessibility insertion.
     private func transcriptTextForInsertion(_ transcript: String) -> String {
         guard let last = transcript.last, ".!?".contains(last) else { return transcript }
@@ -4528,82 +4395,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private func pasteAtCursorWhenShortcutReleased(completion: (() -> Void)? = nil) {
         performAfterShortcutReleased { [weak self] in
             self?.pasteAtCursor()
-            completion?()
-        }
-    }
-
-    /// Waits for shortcut release; targeted Enter revalidates its destination at dispatch time.
-    private func pressEnterWhenShortcutReleased(
-        target: AppTextInsertionTarget? = nil, completion: (() -> Void)? = nil
-    ) {
-        performAfterShortcutReleased { [weak self] in
-            if let target {
-                self?.pressEnterAtTarget(target, completion: completion)
-            } else {
-                self?.pressEnter()
-                completion?()
-            }
-        }
-    }
-
-    /// Allows paste consumption; a newer interaction cancels targeted Enter during this delay.
-    private func pressEnterAfterPaste(target: AppTextInsertionTarget? = nil, completion: (() -> Void)? = nil) {
-        let inputBeforeDelay = target.map { _ in Self.userInputEventCounts() }
-        let appBeforeDelay = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        DispatchQueue.main.asyncAfter(deadline: .now() + pressEnterAfterPasteDelay) { [weak self] in
-            if let target {
-                guard Self.userInputEventCounts() == inputBeforeDelay,
-                      NSWorkspace.shared.frontmostApplication?.processIdentifier == appBeforeDelay else {
-                    if let self, target.identifier == self.textInsertionTargetID {
-                        let status = "Original field is not focused — Enter skipped"
-                        self.statusText = status
-                        self.scheduleReadyStatusReset(after: 3, matching: [status])
-                    }
-                    completion?()
-                    return
-                }
-                self?.pressEnterAtTarget(target, completion: completion)
-            } else {
-                self?.pressEnter()
-                completion?()
-            }
-        }
-    }
-
-    /// Sends Enter only for the current target; foreground text controls need no full-field capture.
-    /// Refocusing is reserved for capture-eligible background targets; other failures skip Enter.
-    private func pressEnterAtTarget(_ target: AppTextInsertionTarget, completion: (() -> Void)?) {
-        guard target.identifier == textInsertionTargetID else {
-            completion?()
-            return
-        }
-        if target.canSendEnter || (target.isFocused && target.isSupportedTextControl) {
-            pressEnter(processIdentifier: target.processIdentifier)
-            completion?()
-            return
-        }
-        guard target.allowsTextCapture,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier != target.processIdentifier else {
-            let status = "Original field is not focused — Enter skipped"
-            statusText = status
-            scheduleReadyStatusReset(after: 3, matching: [status])
-            completion?()
-            return
-        }
-
-        performAtTarget(target, action: { [weak self] in
-            guard let self,
-                  target.identifier == self.textInsertionTargetID,
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier,
-                  target.canSendEnter else { return false }
-            self.pressEnter(processIdentifier: target.processIdentifier)
-            return true
-        }) { [weak self] sent in
-            if !sent, let self, target.identifier == self.textInsertionTargetID {
-                let status = "Original field is not focused — Enter skipped"
-                self.statusText = status
-                self.scheduleReadyStatusReset(after: 3, matching: [status])
-            }
             completion?()
         }
     }

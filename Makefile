@@ -25,6 +25,7 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/DictationModels.swift \
 	Sources/DictationReview.swift \
 	Sources/DictationStats.swift \
+	Sources/DropdownCore.swift \
 	Sources/GroqDirectTransport.swift \
 	Sources/GroqUsage.swift \
 	Sources/HTTP1Codec.swift \
@@ -124,6 +125,7 @@ endif
 	@plutil -replace CFBundleExecutable -string "$(APP_NAME)" "$(CONTENTS)/Info.plist"
 	@plutil -replace CFBundleIdentifier -string "$(BUNDLE_ID)" "$(CONTENTS)/Info.plist"
 	@cp $(ICON_ICNS) "$(RESOURCES)/AppIcon.icns"
+	@cp LICENSE "$(RESOURCES)/LICENSE"
 	@mkdir -p "$(RESOURCES)/Sounds" "$(RESOURCES)/Fonts"
 	@cp Resources/Sounds/*.wav "$(RESOURCES)/Sounds/"
 	@cp Resources/Fonts/*.ttf "$(RESOURCES)/Fonts/"

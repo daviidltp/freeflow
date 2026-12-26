@@ -73,6 +73,8 @@ struct ShortcutRoleSection: View {
     @Binding var isCapturing: Bool
     let onSelect: (ShortcutBinding) -> Void
 
+    private var recommended: ShortcutBinding { RecommendedSettings.shortcut(for: role) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(role.title)
@@ -82,6 +84,7 @@ struct ShortcutRoleSection: View {
                 ShortcutPresetRow(
                     title: "Disabled",
                     isSelected: selection.isDisabled,
+                    isRecommended: recommended.isDisabled,
                     action: { onSelect(.disabled) }
                 )
 
@@ -89,13 +92,24 @@ struct ShortcutRoleSection: View {
                     ShortcutPresetRow(
                         title: preset.title,
                         isSelected: selection == preset.binding,
+                        isRecommended: recommended == preset.binding,
                         action: { onSelect(preset.binding) }
+                    )
+                }
+
+                if recommended.isCustom, recommended != appState.savedCustomShortcut(for: role) {
+                    ShortcutPresetRow(
+                        title: recommended.displayName,
+                        isSelected: selection == recommended,
+                        isRecommended: true,
+                        action: { onSelect(recommended) }
                     )
                 }
 
                 ShortcutCaptureRow(
                     savedBinding: appState.savedCustomShortcut(for: role),
                     isSelected: selection.isCustom,
+                    isRecommended: recommended.isCustom && recommended == appState.savedCustomShortcut(for: role),
                     isCapturing: $isCapturing,
                     onSelectSaved: onSelect,
                     onCapture: onSelect
@@ -114,6 +128,7 @@ struct ShortcutRoleSection: View {
 private struct ShortcutPresetRow: View {
     let title: String
     let isSelected: Bool
+    let isRecommended: Bool
     let action: () -> Void
 
     var body: some View {
@@ -124,6 +139,7 @@ private struct ShortcutPresetRow: View {
                 Text(title)
                     .foregroundStyle(.primary)
                 Spacer()
+                if isRecommended { RecommendedTag() }
             }
             .padding(12)
             .background(isSelected ? Color.blue.opacity(0.1) : Color(nsColor: .controlBackgroundColor))
@@ -140,6 +156,7 @@ private struct ShortcutPresetRow: View {
 private struct ShortcutCaptureRow: View {
     let savedBinding: ShortcutBinding?
     let isSelected: Bool
+    let isRecommended: Bool
     @Binding var isCapturing: Bool
     let onSelectSaved: (ShortcutBinding) -> Void
     let onCapture: (ShortcutBinding) -> Void
@@ -170,6 +187,7 @@ private struct ShortcutCaptureRow: View {
                         }
 
                         Spacer()
+                        if isRecommended { RecommendedTag() }
                     }
                     .padding(12)
                     .background(isSelected ? Color.blue.opacity(0.1) : Color(nsColor: .controlBackgroundColor))

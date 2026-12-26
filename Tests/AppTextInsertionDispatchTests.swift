@@ -2,15 +2,13 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-let pressEnterAfterPasteDelay: TimeInterval = 0.08
-
 enum AppTextInsertionDispatchTests {
     static func run() {
         testAccessibilityPreparationRequiresEnabledMonitoringAndPermission()
         testFocusedEditsRejectWithoutClipboardOrInput()
         testEditsAfterFocusReturnsReject()
         testFocusedSelectionChangeRejectsBeforeClipboard()
-        testUnchangedFocusedTargetPastesAndEntersOnce()
+        testUnchangedFocusedTargetPastesOnce()
         testFocusedSupportedControlWithoutCapturePastesOnce()
         testUnreadableFocusedPasteRechecksFocusAndSession()
         testUnreadableUnsupportedAndMissingSnapshotsReject()
@@ -19,7 +17,7 @@ enum AppTextInsertionDispatchTests {
         testFocusChangeDuringClipboardPreparationRestoresWithoutPasting()
         testSessionChangeDuringClipboardPreparationRestoresWithoutPasting()
         testNewSessionCancelsPendingTargetAction()
-        testInputDuringActivationAbortsWithEnterOffAndOn()
+        testInputDuringActivationAborts()
         testInputAndDestinationChangeDuringActivationAborts()
         testAXFieldChangeDuringActivationAborts()
         testAXWindowChangeDuringActivationAborts()
@@ -28,10 +26,6 @@ enum AppTextInsertionDispatchTests {
         testUnchangedBlurredTargetPastesOnceAndRestoresFocus()
         testInputDuringPasteBlocksDeferredFocusRestoration()
         testDeferredRestorationPreservesLaterChanges()
-        testDelayedEnterAbortsAfterAppOrInputChange()
-        testFocusedSupportedUnreadableTargetGetsEnterWithoutActivation()
-        testFocusedUnsupportedUnreadableTargetSkipsEnter()
-        testDelayedEnterCancelsForNewSession()
         testDisabledOriginalFieldUsesCurrentFieldPaste()
     }
 
@@ -53,7 +47,7 @@ enum AppTextInsertionDispatchTests {
                     let expected = enabled && monitoring && trusted ? [fixture.target.processIdentifier] : []
                     TestSupport.expectEqual(TestInsertionTarget.preparedProcessIdentifiers, expected)
                     TestSupport.expectEqual(fixture.state.clipboardWriteCount, 0)
-                    TestSupport.expect(fixture.state.pasteCalls.isEmpty && fixture.state.enterCalls.isEmpty,
+                    TestSupport.expect(fixture.state.pasteCalls.isEmpty,
                                        "Preparing Accessibility must not send any input")
                 }
             }
@@ -73,12 +67,11 @@ enum AppTextInsertionDispatchTests {
         fixture.target.value = "captured text edited"
         fixture.state.preserveClipboard = true
 
-        fixture.state.testDispatchInsertion("dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true)
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target, useOriginalField: true)
         TestDispatchQueue.runAll()
 
         TestSupport.expect(fixture.state.clipboardWriteCount == 0, "An edited focused field must be rejected before clipboard preparation")
         TestSupport.expectEqual(fixture.state.pasteCalls.count, 0)
-        TestSupport.expectEqual(fixture.state.enterCalls.count, 0)
         TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 0)
     }
 
@@ -89,12 +82,11 @@ enum AppTextInsertionDispatchTests {
         TestAX.frontmostApplication = TestAX.runningApplication(processIdentifier: fixture.target.processIdentifier)
         fixture.state.preserveClipboard = true
 
-        fixture.state.testDispatchInsertion("dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true)
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target, useOriginalField: true)
         TestDispatchQueue.runAll()
 
         TestSupport.expect(fixture.state.clipboardWriteCount == 0, "Returning focus must not make an edited snapshot current again")
         TestSupport.expectEqual(fixture.state.pasteCalls.count, 0)
-        TestSupport.expectEqual(fixture.state.enterCalls.count, 0)
     }
 
     private static func testFocusedSelectionChangeRejectsBeforeClipboard() {
@@ -102,24 +94,22 @@ enum AppTextInsertionDispatchTests {
         fixture.target.selection = NSRange(location: 0, length: 0)
         fixture.state.preserveClipboard = true
 
-        fixture.state.testDispatchInsertion("dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true)
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target, useOriginalField: true)
         TestDispatchQueue.runAll()
 
         TestSupport.expect(fixture.state.clipboardWriteCount == 0, "A changed selection must not be overwritten or copied over")
         TestSupport.expectEqual(fixture.state.pasteCalls.count, 0)
-        TestSupport.expectEqual(fixture.state.enterCalls.count, 0)
     }
 
-    private static func testUnchangedFocusedTargetPastesAndEntersOnce() {
+    private static func testUnchangedFocusedTargetPastesOnce() {
         let fixture = makeFixture(focused: true)
         fixture.state.preserveClipboard = true
 
-        fixture.state.testDispatchInsertion("dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true)
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target, useOriginalField: true)
         TestDispatchQueue.runAll()
 
         TestSupport.expectEqual(fixture.state.clipboardWriteCount, 1)
         TestSupport.expectEqual(fixture.state.pasteCalls, [fixture.target.processIdentifier])
-        TestSupport.expectEqual(fixture.state.enterCalls, [fixture.target.processIdentifier])
         TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 1)
         TestSupport.expect(fixture.target.selection == fixture.target.selectedTextRange,
                            "The unchanged captured selection remains the paste destination")
@@ -128,24 +118,21 @@ enum AppTextInsertionDispatchTests {
     }
 
     private static func testFocusedSupportedControlWithoutCapturePastesOnce() {
-        for shouldPressEnter in [false, true] {
-            let fixture = makeFixture(focused: true, captureText: false)
-            fixture.state.preserveClipboard = true
+        let fixture = makeFixture(focused: true, captureText: false)
+        fixture.state.preserveClipboard = true
 
-            fixture.state.testDispatchInsertion(
-                "dictation", target: fixture.target, shouldPressEnter: shouldPressEnter, useOriginalField: true
-            )
-            TestDispatchQueue.runAll()
+        fixture.state.testDispatchInsertion(
+            "dictation", target: fixture.target, useOriginalField: true
+        )
+        TestDispatchQueue.runAll()
 
-            TestSupport.expectEqual(fixture.state.pasteCalls, [fixture.target.processIdentifier])
-            TestSupport.expectEqual(fixture.state.enterCalls, shouldPressEnter ? [fixture.target.processIdentifier] : [])
-            TestSupport.expectEqual(fixture.state.clipboardWriteCount, 1)
-            TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 1)
-            TestSupport.expectEqual(fixture.target.insertCallCount, 0)
-            TestSupport.expectEqual(fixture.target.selectionRestoreCount, 0)
-            TestSupport.expectEqual(fixture.target.focusCallCount, 0)
-            TestSupport.expectEqual(TestAX.activationCount, 0)
-        }
+        TestSupport.expectEqual(fixture.state.pasteCalls, [fixture.target.processIdentifier])
+        TestSupport.expectEqual(fixture.state.clipboardWriteCount, 1)
+        TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 1)
+        TestSupport.expectEqual(fixture.target.insertCallCount, 0)
+        TestSupport.expectEqual(fixture.target.selectionRestoreCount, 0)
+        TestSupport.expectEqual(fixture.target.focusCallCount, 0)
+        TestSupport.expectEqual(TestAX.activationCount, 0)
     }
 
     private static func testUnreadableFocusedPasteRechecksFocusAndSession() {
@@ -163,14 +150,13 @@ enum AppTextInsertionDispatchTests {
             }
 
             fixture.state.testDispatchInsertion(
-                "dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true
+                "dictation", target: fixture.target, useOriginalField: true
             )
             TestDispatchQueue.runAll()
 
             TestSupport.expectEqual(fixture.state.clipboardWriteCount, 1)
             TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 1)
             TestSupport.expectEqual(fixture.state.pasteCalls.count, 0)
-            TestSupport.expectEqual(fixture.state.enterCalls.count, 0)
             TestSupport.expectEqual(fixture.target.focusCallCount, 0)
             TestSupport.expectEqual(TestAX.activationCount, 0)
             TestSupport.expectEqual(TestAX.restoreActionCount, 0)
@@ -185,13 +171,12 @@ enum AppTextInsertionDispatchTests {
             fixture.target.allowsTextCapture = supported
 
             fixture.state.testDispatchInsertion(
-                "dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true
+                "dictation", target: fixture.target, useOriginalField: true
             )
             TestDispatchQueue.runAll()
 
             TestSupport.expectEqual(fixture.state.clipboardWriteCount, 0)
             TestSupport.expectEqual(fixture.state.pasteCalls.count, 0)
-            TestSupport.expectEqual(fixture.state.enterCalls.count, 0)
             TestSupport.expectEqual(TestAX.activationCount, 0)
         }
     }
@@ -201,14 +186,13 @@ enum AppTextInsertionDispatchTests {
         fixture.target.insertionResult = .unavailable
 
         fixture.state.testDispatchInsertion(
-            "dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true
+            "dictation", target: fixture.target, useOriginalField: true
         )
         TestDispatchQueue.runAll()
 
         TestSupport.expectEqual(fixture.target.insertCallCount, 1)
         TestSupport.expectEqual(fixture.state.clipboardWriteCount, 0)
         TestSupport.expectEqual(fixture.state.pasteCalls.count, 0)
-        TestSupport.expectEqual(fixture.state.enterCalls.count, 0)
         TestSupport.expectEqual(fixture.target.focusCallCount, 0)
         TestSupport.expectEqual(TestAX.activationCount, 0)
     }
@@ -218,13 +202,12 @@ enum AppTextInsertionDispatchTests {
         fixture.state.preserveClipboard = true
         fixture.state.afterClipboardWrite = { fixture.target.value = "edited during preparation" }
 
-        fixture.state.testDispatchInsertion("dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true)
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target, useOriginalField: true)
         TestDispatchQueue.runAll()
 
         TestSupport.expectEqual(fixture.state.clipboardWriteCount, 1)
         TestSupport.expect(fixture.state.pasteCalls.isEmpty,
                            "A value change during preparation must fail the second snapshot check")
-        TestSupport.expectEqual(fixture.state.enterCalls.count, 0)
         TestSupport.expect(fixture.state.clipboardRestoreCount == 1,
                            "Clipboard state prepared before rejection must be restored once")
     }
@@ -235,13 +218,12 @@ enum AppTextInsertionDispatchTests {
         let otherField = TestAXElement()
         fixture.state.afterClipboardWrite = { TestAX.setFocusedElement(otherField, for: fixture.target.processIdentifier) }
 
-        fixture.state.testDispatchInsertion("dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true)
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target, useOriginalField: true)
         TestDispatchQueue.runAll()
 
         TestSupport.expectEqual(fixture.state.clipboardWriteCount, 1)
         TestSupport.expect(fixture.state.pasteCalls.isEmpty,
                            "A focus change during preparation must fail the second focus check")
-        TestSupport.expectEqual(fixture.state.enterCalls.count, 0)
         TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 1)
         TestSupport.expect(TestAX.focusedElement(for: fixture.target.processIdentifier) === otherField,
                            "The field chosen during preparation must keep focus")
@@ -252,12 +234,11 @@ enum AppTextInsertionDispatchTests {
         fixture.state.preserveClipboard = true
         fixture.state.afterClipboardWrite = { fixture.state.textInsertionTargetID = UUID() }
 
-        fixture.state.testDispatchInsertion("dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true)
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target, useOriginalField: true)
         TestDispatchQueue.runAll()
 
         TestSupport.expectEqual(fixture.state.clipboardWriteCount, 1)
         TestSupport.expect(fixture.state.pasteCalls.isEmpty, "A session change during preparation must fail the second current-target check")
-        TestSupport.expectEqual(fixture.state.enterCalls.count, 0)
         TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 1)
     }
 
@@ -265,40 +246,36 @@ enum AppTextInsertionDispatchTests {
         let fixture = makeFixture(focused: false)
         fixture.state.preserveClipboard = true
 
-        fixture.state.testDispatchInsertion("dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true)
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target, useOriginalField: true)
         fixture.state.textInsertionTargetID = UUID()
         TestDispatchQueue.runAll()
 
         TestSupport.expectEqual(fixture.target.focusCallCount, 0)
         TestSupport.expectEqual(fixture.state.clipboardWriteCount, 0)
         TestSupport.expectEqual(fixture.state.pasteCalls.count, 0)
-        TestSupport.expectEqual(fixture.state.enterCalls.count, 0)
         TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 0)
         TestSupport.expectEqual(TestAX.restoreActionCount, 0)
     }
 
-    private static func testInputDuringActivationAbortsWithEnterOffAndOn() {
-        for shouldPressEnter in [false, true] {
-            let fixture = makeFixture(focused: false)
-            fixture.state.preserveClipboard = true
-            TestAX.afterActivation = { processIdentifier in
-                TestAX.incrementInputCount(for: .keyDown)
-            }
-
-            fixture.state.testDispatchInsertion("dictation", target: fixture.target,
-                                                shouldPressEnter: shouldPressEnter, useOriginalField: true)
-            TestDispatchQueue.runAll()
-
-            TestSupport.expect(fixture.target.focusCallCount == 0,
-                               "Physical input during activation must abort before refocusing")
-            TestSupport.expectEqual(fixture.state.clipboardWriteCount, 0)
-            TestSupport.expectEqual(fixture.state.pasteCalls.count, 0)
-            TestSupport.expectEqual(fixture.state.enterCalls.count, 0)
-            TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 0)
-            TestSupport.expectEqual(TestAX.restoreActionCount, 0)
-            TestDispatchQueue.reset()
-            TestAX.afterActivation = nil
+    private static func testInputDuringActivationAborts() {
+        let fixture = makeFixture(focused: false)
+        fixture.state.preserveClipboard = true
+        TestAX.afterActivation = { processIdentifier in
+            TestAX.incrementInputCount(for: .keyDown)
         }
+
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target,
+                                            useOriginalField: true)
+        TestDispatchQueue.runAll()
+
+        TestSupport.expect(fixture.target.focusCallCount == 0,
+                           "Physical input during activation must abort before refocusing")
+        TestSupport.expectEqual(fixture.state.clipboardWriteCount, 0)
+        TestSupport.expectEqual(fixture.state.pasteCalls.count, 0)
+        TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 0)
+        TestSupport.expectEqual(TestAX.restoreActionCount, 0)
+        TestDispatchQueue.reset()
+        TestAX.afterActivation = nil
     }
 
     private static func testInputAndDestinationChangeDuringActivationAborts() {
@@ -310,44 +287,40 @@ enum AppTextInsertionDispatchTests {
             TestAX.setFocusedWindow(TestAXElement(), for: processIdentifier)
         }
 
-        fixture.state.testDispatchInsertion("dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true)
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target, useOriginalField: true)
         expectActivationAbort(fixture)
     }
 
     private static func testAXFieldChangeDuringActivationAborts() {
-        for shouldPressEnter in [false, true] {
-            let fixture = makeFixture(focused: false)
-            let otherField = TestAXElement()
-            TestAX.afterActivation = { processIdentifier in
-                TestAX.setFocusedElement(otherField, for: processIdentifier)
-            }
-
-            fixture.state.testDispatchInsertion("dictation", target: fixture.target,
-                                                shouldPressEnter: shouldPressEnter, useOriginalField: true)
-            TestDispatchQueue.runAll()
-
-            expectActivationAbort(fixture)
-            TestSupport.expect(TestAX.focusedElement(for: fixture.target.processIdentifier) === otherField,
-                               "An Accessibility-only field choice must remain active")
+        let fixture = makeFixture(focused: false)
+        let otherField = TestAXElement()
+        TestAX.afterActivation = { processIdentifier in
+            TestAX.setFocusedElement(otherField, for: processIdentifier)
         }
+
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target,
+                                            useOriginalField: true)
+        TestDispatchQueue.runAll()
+
+        expectActivationAbort(fixture)
+        TestSupport.expect(TestAX.focusedElement(for: fixture.target.processIdentifier) === otherField,
+                           "An Accessibility-only field choice must remain active")
     }
 
     private static func testAXWindowChangeDuringActivationAborts() {
-        for shouldPressEnter in [false, true] {
-            let fixture = makeFixture(focused: false)
-            let otherWindow = TestAXElement()
-            TestAX.afterActivation = { processIdentifier in
-                TestAX.setFocusedWindow(otherWindow, for: processIdentifier)
-            }
-
-            fixture.state.testDispatchInsertion("dictation", target: fixture.target,
-                                                shouldPressEnter: shouldPressEnter, useOriginalField: true)
-            TestDispatchQueue.runAll()
-
-            expectActivationAbort(fixture)
-            TestSupport.expect(TestAX.focusedWindow(for: fixture.target.processIdentifier) === otherWindow,
-                               "An Accessibility-only window choice must remain active")
+        let fixture = makeFixture(focused: false)
+        let otherWindow = TestAXElement()
+        TestAX.afterActivation = { processIdentifier in
+            TestAX.setFocusedWindow(otherWindow, for: processIdentifier)
         }
+
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target,
+                                            useOriginalField: true)
+        TestDispatchQueue.runAll()
+
+        expectActivationAbort(fixture)
+        TestSupport.expect(TestAX.focusedWindow(for: fixture.target.processIdentifier) === otherWindow,
+                           "An Accessibility-only window choice must remain active")
     }
 
     private static func testBackgroundAXInsertionAvoidsActivationAndPaste() {
@@ -355,7 +328,7 @@ enum AppTextInsertionDispatchTests {
         fixture.target.insertionResult = .inserted
         fixture.state.preserveClipboard = true
 
-        fixture.state.testDispatchInsertion("dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true)
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target, useOriginalField: true)
         TestDispatchQueue.runAll()
 
         TestSupport.expectEqual(fixture.target.insertCallCount, 1)
@@ -363,33 +336,29 @@ enum AppTextInsertionDispatchTests {
         TestSupport.expectEqual(fixture.target.focusCallCount, 0)
         TestSupport.expectEqual(fixture.state.clipboardWriteCount, 0)
         TestSupport.expectEqual(fixture.state.pasteCalls.count, 0)
-        TestSupport.expectEqual(fixture.state.enterCalls, [fixture.target.processIdentifier])
         TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 0)
         TestSupport.expectEqual(TestAX.frontmostApplication?.processIdentifier,
                                 Optional(fixture.previousApplication.processIdentifier))
     }
 
     private static func testUnverifiedBackgroundWriteNeverFallsBack() {
-        for shouldPressEnter in [false, true] {
-            let fixture = makeFixture(focused: false)
-            fixture.target.insertionResult = .unverified
+        let fixture = makeFixture(focused: false)
+        fixture.target.insertionResult = .unverified
 
-            fixture.state.testDispatchInsertion(
-                "dictation", target: fixture.target, shouldPressEnter: shouldPressEnter, useOriginalField: true
-            )
-            TestDispatchQueue.runAll()
+        fixture.state.testDispatchInsertion(
+            "dictation", target: fixture.target, useOriginalField: true
+        )
+        TestDispatchQueue.runAll()
 
-            TestSupport.expectEqual(fixture.target.insertCallCount, 1)
-            TestSupport.expectEqual(TestAX.activationCount, 0)
-            TestSupport.expectEqual(fixture.target.focusCallCount, 0)
-            TestSupport.expectEqual(fixture.state.clipboardWriteCount, 0)
-            TestSupport.expectEqual(fixture.state.pasteCalls.count, 0)
-            TestSupport.expectEqual(fixture.state.enterCalls.count, 0)
-            TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 0)
-            TestSupport.expectEqual(TestAX.restoreActionCount, 0)
-            TestSupport.expectEqual(TestAX.frontmostApplication?.processIdentifier,
-                                    Optional(fixture.previousApplication.processIdentifier))
-        }
+        TestSupport.expectEqual(fixture.target.insertCallCount, 1)
+        TestSupport.expectEqual(TestAX.activationCount, 0)
+        TestSupport.expectEqual(fixture.target.focusCallCount, 0)
+        TestSupport.expectEqual(fixture.state.clipboardWriteCount, 0)
+        TestSupport.expectEqual(fixture.state.pasteCalls.count, 0)
+        TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 0)
+        TestSupport.expectEqual(TestAX.restoreActionCount, 0)
+        TestSupport.expectEqual(TestAX.frontmostApplication?.processIdentifier,
+                                Optional(fixture.previousApplication.processIdentifier))
     }
 
     private static func testUnchangedBlurredTargetPastesOnceAndRestoresFocus() {
@@ -397,14 +366,13 @@ enum AppTextInsertionDispatchTests {
         TestAX.setFocusedElement(nil, for: fixture.target.processIdentifier)
         fixture.state.preserveClipboard = true
 
-        fixture.state.testDispatchInsertion("dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: true)
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target, useOriginalField: true)
         TestDispatchQueue.runAll()
 
         TestSupport.expectEqual(fixture.target.insertCallCount, 1)
         TestSupport.expectEqual(fixture.target.focusCallCount, 1)
         TestSupport.expectEqual(fixture.state.clipboardWriteCount, 1)
         TestSupport.expectEqual(fixture.state.pasteCalls, [fixture.target.processIdentifier])
-        TestSupport.expectEqual(fixture.state.enterCalls, [fixture.target.processIdentifier])
         TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 1)
         TestSupport.expectEqual(TestAX.frontmostApplication?.processIdentifier, Optional(fixture.previousApplication.processIdentifier))
         TestSupport.expect(TestAX.focusedElement(for: fixture.previousApplication.processIdentifier) === fixture.previousField,
@@ -417,7 +385,7 @@ enum AppTextInsertionDispatchTests {
         fixture.state.afterClipboardWrite = { TestAX.incrementInputCount(for: .keyDown) }
 
         fixture.state.testDispatchInsertion("dictation", target: fixture.target,
-                                            shouldPressEnter: false, useOriginalField: true)
+                                            useOriginalField: true)
         TestDispatchQueue.runAll()
 
         TestSupport.expectEqual(fixture.state.pasteCalls, [fixture.target.processIdentifier])
@@ -436,7 +404,7 @@ enum AppTextInsertionDispatchTests {
             let fixture = makeFixture(focused: false)
             fixture.state.preserveClipboard = true
             fixture.state.testDispatchInsertion("dictation", target: fixture.target,
-                                                shouldPressEnter: false, useOriginalField: true)
+                                                useOriginalField: true)
             TestSupport.expect(TestDispatchQueue.runNext(), "The delayed insertion callback should be queued")
 
             let chosenField = TestAXElement()
@@ -470,83 +438,16 @@ enum AppTextInsertionDispatchTests {
         }
     }
 
-    private static func testDelayedEnterCancelsForNewSession() {
-        let fixture = makeFixture(focused: true)
-
-        fixture.state.testScheduleEnterAfterPaste(target: fixture.target)
-        fixture.state.textInsertionTargetID = UUID()
-        TestDispatchQueue.runAll()
-
-        TestSupport.expect(fixture.state.enterCalls.isEmpty, "A delayed Enter must not cross into a newer session")
-    }
-
-    private static func testDelayedEnterAbortsAfterAppOrInputChange() {
-        enum Change { case appAndInput, appOnly }
-
-        for change in [Change.appAndInput, .appOnly] {
-            let fixture = makeFixture(focused: false)
-            fixture.state.preserveClipboard = true
-            fixture.state.testDispatchInsertion("dictation", target: fixture.target,
-                                                shouldPressEnter: true, useOriginalField: true)
-            TestSupport.expect(TestDispatchQueue.runNext(), "The delayed fallback paste callback should be queued")
-            TestSupport.expectEqual(fixture.state.pasteCalls, [fixture.target.processIdentifier])
-            let activationCountAfterPaste = TestAX.activationCount
-
-            TestAX.frontmostApplication = fixture.previousApplication
-            if case .appAndInput = change {
-                TestAX.incrementInputCount(for: .keyDown)
-                TestAX.incrementInputCount(for: .leftMouseDown)
-            }
-            TestDispatchQueue.runAll()
-
-            TestSupport.expectEqual(fixture.state.pasteCalls, [fixture.target.processIdentifier])
-            TestSupport.expect(fixture.state.enterCalls.isEmpty,
-                               "A new app choice or input must cancel delayed targeted Enter")
-            TestSupport.expect(TestAX.activationCount == activationCountAfterPaste,
-                               "Delayed Enter cancellation must not activate an app again")
-            TestSupport.expect(TestAX.restoreActionCount == 0,
-                               "Delayed Enter cancellation must not restore the old app focus")
-            TestSupport.expectEqual(TestAX.frontmostApplication?.processIdentifier,
-                                    Optional(fixture.previousApplication.processIdentifier))
-        }
-    }
-
-    private static func testFocusedSupportedUnreadableTargetGetsEnterWithoutActivation() {
-        let fixture = makeFixture(focused: true)
-        fixture.target.allowsTextCapture = false
-        fixture.target.isSupportedTextControl = true
-
-        fixture.state.testScheduleEnterAfterPaste(target: fixture.target)
-        TestDispatchQueue.runAll()
-
-        TestSupport.expectEqual(fixture.state.enterCalls, [fixture.target.processIdentifier])
-        TestSupport.expectEqual(TestAX.activationCount, 0)
-    }
-
-    private static func testFocusedUnsupportedUnreadableTargetSkipsEnter() {
-        let fixture = makeFixture(focused: true)
-        fixture.target.allowsTextCapture = false
-        fixture.target.isSupportedTextControl = false
-
-        fixture.state.testScheduleEnterAfterPaste(target: fixture.target)
-        TestDispatchQueue.runAll()
-
-        TestSupport.expect(fixture.state.enterCalls.isEmpty,
-                           "Enter must be skipped for an unreadable unsupported control")
-        TestSupport.expectEqual(TestAX.activationCount, 0)
-    }
-
     private static func testDisabledOriginalFieldUsesCurrentFieldPaste() {
         let fixture = makeFixture(focused: true)
         fixture.state.preserveClipboard = true
 
-        fixture.state.testDispatchInsertion("dictation", target: fixture.target, shouldPressEnter: true, useOriginalField: false)
+        fixture.state.testDispatchInsertion("dictation", target: fixture.target, useOriginalField: false)
         TestDispatchQueue.runAll()
 
         TestSupport.expectEqual(fixture.state.clipboardWriteCount, 1)
         TestSupport.expect(fixture.state.pasteCalls == [nil],
                            "Disabled original-field insertion keeps the legacy current-field paste")
-        TestSupport.expectEqual(fixture.state.enterCalls, [nil])
         TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 1)
         TestSupport.expectEqual(fixture.target.focusCallCount, 0)
     }
@@ -556,7 +457,6 @@ enum AppTextInsertionDispatchTests {
         TestSupport.expectEqual(fixture.target.focusCallCount, 0)
         TestSupport.expectEqual(fixture.state.clipboardWriteCount, 0)
         TestSupport.expectEqual(fixture.state.pasteCalls.count, 0)
-        TestSupport.expectEqual(fixture.state.enterCalls.count, 0)
         TestSupport.expectEqual(fixture.state.clipboardRestoreCount, 0)
         TestSupport.expectEqual(TestAX.restoreActionCount, 0)
         TestAX.afterActivation = nil
@@ -611,7 +511,6 @@ final class TestInsertionState {
     var clipboardWriteCount = 0
     var clipboardRestoreCount = 0
     var pasteCalls: [pid_t?] = []
-    var enterCalls: [pid_t?] = []
     var afterClipboardWrite: (() -> Void)?
 
     func accessibilityElement(from application: TestApplication, attribute: String) -> TestAXElement? {
@@ -630,7 +529,6 @@ final class TestInsertionState {
     }
 
     func pasteAtCursor(processIdentifier: pid_t? = nil) { pasteCalls.append(processIdentifier) }
-    func pressEnter(processIdentifier: pid_t? = nil) { enterCalls.append(processIdentifier) }
 
     func writeTranscriptToPasteboard(_ transcript: String) -> TestPendingClipboardRestore? {
         clipboardWriteCount += 1
@@ -696,8 +594,6 @@ final class TestInsertionTarget {
     var isFocusedInApplication: Bool {
         TestAX.focusedElement(for: processIdentifier) === element
     }
-
-    var canSendEnter: Bool { allowsTextCapture && isFocusedInApplication }
 
     func setMinimized(_ minimized: Bool) {
         isMinimized = minimized

@@ -61,11 +61,6 @@ struct AppTextInsertionTarget {
         return Self.attribute(from: window, name: kAXMinimizedAttribute) as? Bool ?? false
     }
 
-    /// Allows PID-directed Enter without activation when an eligible text control retains app focus.
-    var canSendEnter: Bool {
-        allowsTextCapture && isFocusedInApplication && Self.canReadText(from: element)
-    }
-
     /// Requests a window-state change without confirming success; callers guard session ownership.
     func setMinimized(_ minimized: Bool) {
         guard let window else { return }

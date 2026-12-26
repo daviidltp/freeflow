@@ -31,6 +31,7 @@ struct FreeFlowTests {
         await LocalCohereTests.run()
         await DictationModelsTests.run()
         await APIConfigurationDraftTests.run()
+        DropdownCoreTests.run()
         print("FreeFlowTests passed")
     }
 }

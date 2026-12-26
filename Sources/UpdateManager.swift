@@ -19,6 +19,12 @@ struct GitHubRelease: Decodable {
         case publishedAt = "published_at"
         case assets
     }
+
+    /// El instalador para Mac, o `nil` si la versión es solo de otro sistema. En el repositorio
+    /// también se publican las de Windows.
+    var macInstaller: GitHubReleaseAsset? {
+        assets.first { $0.name.lowercased().hasSuffix(".dmg") }
+    }
 }
 
 struct SemanticVersion: Comparable, Equatable {
@@ -124,6 +130,13 @@ enum UpdateStatus: Equatable {
     case installing
     case readyToRelaunch
     case error(String)
+
+    var allowsCheck: Bool {
+        switch self {
+        case .idle, .error: return true
+        case .downloading, .installing, .readyToRelaunch: return false
+        }
+    }
 }
 
 // MARK: - Update Manager
@@ -149,7 +162,10 @@ final class UpdateManager: ObservableObject {
 
     var autoCheckEnabled: Bool {
         get { UserDefaults.standard.object(forKey: "updateAutoCheckEnabled") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "updateAutoCheckEnabled") }
+        set {
+            objectWillChange.send()
+            UserDefaults.standard.set(newValue, forKey: "updateAutoCheckEnabled")
+        }
     }
 
     private var skippedVersion: String? {
@@ -216,14 +232,14 @@ final class UpdateManager: ObservableObject {
 
     @MainActor
     func checkForUpdates(userInitiated: Bool) async {
+        guard !isChecking, updateStatus.allowsCheck else { return }
         let currentBuildTag = Bundle.main.infoDictionary?["FreeFlowBuildTag"] as? String
         let currentVersionString = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
 
-        // Dev builds (no embedded tag): skip auto-checks, but allow manual checks
-        if !userInitiated && currentBuildTag == nil {
-            return
-        }
+        // Las compiladas en local no llevan etiqueta: solo se mira si lo pides.
+        guard userInitiated || currentBuildTag != nil else { return }
 
+        if case .error = updateStatus { updateStatus = .idle }
         isChecking = true
         defer { isChecking = false }
 
@@ -235,23 +251,12 @@ final class UpdateManager: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
 
             guard let httpResponse = response as? HTTPURLResponse else {
-                if userInitiated { showErrorAlert("Could not reach GitHub.") }
-                return
-            }
-
-            // 404 means no releases exist yet
-            if httpResponse.statusCode == 404 {
-                lastCheckDate = Date()
-                updateAvailable = false
-                latestRelease = nil
-                latestReleaseVersion = ""
-                latestReleaseDate = ""
-                if userInitiated { showUpToDateAlert() }
+                if userInitiated { showErrorAlert("GitHub no responde.") }
                 return
             }
 
             guard (200..<300).contains(httpResponse.statusCode) else {
-                if userInitiated { showErrorAlert("GitHub returned status \(httpResponse.statusCode).") }
+                if userInitiated { showErrorAlert("GitHub ha respondido con un error \(httpResponse.statusCode).") }
                 return
             }
 
@@ -260,22 +265,15 @@ final class UpdateManager: ObservableObject {
             lastCheckDate = Date()
 
             guard let currentVersion = SemanticVersion(currentVersionString) else {
-                updateAvailable = false
-                if userInitiated {
-                    showErrorAlert("The current app version does not use semantic versioning.")
-                }
+                clearAvailableUpdate()
+                if userInitiated { showErrorAlert("No se reconoce la versión instalada.") }
                 return
             }
 
             let semanticReleases = releaseCandidates(from: releases)
             guard let latestSemanticRelease = semanticReleases.last else {
-                updateAvailable = false
-                latestRelease = nil
-                latestReleaseVersion = ""
-                latestReleaseDate = ""
-                if userInitiated {
-                    showErrorAlert("No semantic version release was found.")
-                }
+                clearAvailableUpdate()
+                if userInitiated { showUpToDateAlert() }
                 return
             }
 
@@ -289,7 +287,7 @@ final class UpdateManager: ObservableObject {
             latestReleaseDate = latestSemanticRelease.releaseDateString
 
             // If this is the same or an older semantic version, no update is available.
-            if let currentTag = currentBuildTag, release.tagName == currentTag {
+            if release.tagName == currentBuildTag {
                 updateAvailable = false
                 if userInitiated { showUpToDateAlert() }
                 return
@@ -301,41 +299,36 @@ final class UpdateManager: ObservableObject {
                 return
             }
 
-            // Check stability buffer (3 days since published)
-            let daysSincePublished = Date().timeIntervalSince(latestSemanticRelease.publishedDate) / (24 * 60 * 60)
-            if daysSincePublished < stabilityBufferDays {
-                if !userInitiated {
-                    // Auto-check: silently skip, too new
-                    updateAvailable = false
-                    return
-                }
-                // Manual check: let user know and offer the update anyway
+            // Si lo has pedido tú, se ofrece aunque sea recién publicada o la hubieras saltado.
+            if userInitiated {
                 updateAvailable = true
-                showRecentReleaseAlert(daysSincePublished: daysSincePublished)
+                showUpdateAlert()
                 return
             }
 
-            // Check if user skipped this version (only for auto checks)
-            if !userInitiated && skippedVersion == release.tagName {
+            // Check stability buffer (3 days since published)
+            let daysSincePublished = Date().timeIntervalSince(latestSemanticRelease.publishedDate) / (24 * 60 * 60)
+            if daysSincePublished < stabilityBufferDays {
+                updateAvailable = false
+                return
+            }
+
+            if skippedVersion == release.tagName {
                 updateAvailable = false
                 return
             }
 
             updateAvailable = true
-
-            if userInitiated {
-                showUpdateAlert()
-            }
         } catch {
-            if userInitiated {
-                showErrorAlert("Failed to check for updates: \(error.localizedDescription)")
-            }
+            // Sin conexión o con una respuesta rara se vuelve a mirar dentro de una hora.
+            if userInitiated { showErrorAlert(error.localizedDescription) }
         }
     }
 
     private func releaseCandidates(from releases: [GitHubRelease]) -> [SemanticRelease] {
         releases.compactMap { release in
-            guard let version = SemanticVersion(release.tagName),
+            guard release.macInstaller != nil,
+                  let version = SemanticVersion(release.tagName),
                   let publishedDate = releasePublishedDate(from: release.publishedAt) else {
                 return nil
             }
@@ -385,6 +378,7 @@ final class UpdateManager: ObservableObject {
 
     private func displayDateString(from date: Date) -> String {
         let dateFormatter = DateFormatter()
+        dateFormatter.locale = Locale(identifier: "es")
         dateFormatter.dateStyle = .medium
         dateFormatter.timeStyle = .none
         return dateFormatter.string(from: date)
@@ -426,6 +420,7 @@ final class UpdateManager: ObservableObject {
     }
 
     private func clearAvailableUpdate() {
+        if case .error = updateStatus { updateStatus = .idle }
         updateAvailable = false
         latestRelease = nil
         latestReleaseVersion = ""
@@ -438,15 +433,19 @@ final class UpdateManager: ObservableObject {
         guard let release = latestRelease else { return }
 
         let alert = NSAlert()
-        alert.messageText = "A New Version is Available"
+        alert.messageText = "Hay una versión nueva"
         let versionText = latestReleaseVersion.isEmpty ? release.tagName : "v\(latestReleaseVersion)"
-        alert.informativeText = "\(AppName.displayName) \(versionText) was released \(latestReleaseDate).\n\nWould you like to download the update?"
+        alert.informativeText = "\(AppName.displayName) \(versionText) es del \(latestReleaseDate)."
+        if let date = releasePublishedDate(from: release.publishedAt),
+           Date().timeIntervalSince(date) < stabilityBufferDays * 86400 {
+            alert.informativeText += " Acaba de publicarse. Puedes esperar unos días antes de actualizar."
+        }
         alert.alertStyle = .informational
         alert.icon = NSApp.applicationIconImage
-        alert.addButton(withTitle: "Download Update")
-        alert.addButton(withTitle: "What's New")
-        alert.addButton(withTitle: "Remind Me Later")
-        alert.addButton(withTitle: "Skip This Version")
+        alert.addButton(withTitle: "Actualizar")
+        alert.addButton(withTitle: "Novedades")
+        alert.addButton(withTitle: "Más tarde")
+        alert.addButton(withTitle: "Saltar esta versión")
 
         let response = alert.runModal()
         switch response {
@@ -465,40 +464,19 @@ final class UpdateManager: ObservableObject {
         }
     }
 
-    private func showRecentReleaseAlert(daysSincePublished: Double) {
-        guard let release = latestRelease else { return }
-
-        let hoursAgo = Int(daysSincePublished * 24)
-        let ageText = hoursAgo < 1 ? "less than an hour ago" : hoursAgo < 24 ? "\(hoursAgo) hour\(hoursAgo == 1 ? "" : "s") ago" : "\(Int(daysSincePublished)) day\(Int(daysSincePublished) == 1 ? "" : "s") ago"
-
-        let alert = NSAlert()
-        alert.messageText = "New Release Available"
-        let versionText = latestReleaseVersion.isEmpty ? release.tagName : "v\(latestReleaseVersion)"
-        alert.informativeText = "\(AppName.displayName) \(versionText) was released \(ageText). It's very recent — you can download it now or wait a few days for stability.\n\nWould you like to download it?"
-        alert.alertStyle = .informational
-        alert.icon = NSApp.applicationIconImage
-        alert.addButton(withTitle: "Download Now")
-        alert.addButton(withTitle: "What's New")
-        alert.addButton(withTitle: "Wait")
-
-        let response = alert.runModal()
-        switch response {
-        case .alertFirstButtonReturn:
-            downloadAndInstall(release: release)
-        case .alertSecondButtonReturn:
-            showReleaseNotes(for: release)
-            showRecentReleaseAlert(daysSincePublished: daysSincePublished)
-        default:
-            suppressPostTranscriptionReminder(for: release.tagName)
-            updateAvailable = false
-        }
+    private func showUpToDateAlert() {
+        showNotice("Tienes la última versión", "\(AppName.displayName) está al día.", style: .informational)
     }
 
-    func showUpToDateAlert() {
+    private func showErrorAlert(_ message: String) {
+        showNotice("No se ha podido buscar actualizaciones", message, style: .warning)
+    }
+
+    private func showNotice(_ title: String, _ message: String, style: NSAlert.Style) {
         let alert = NSAlert()
-        alert.messageText = "You're Up to Date"
-        alert.informativeText = "You're running the latest version of \(AppName.displayName)."
-        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = style
         alert.icon = NSApp.applicationIconImage
         alert.addButton(withTitle: "OK")
         alert.runModal()
@@ -512,15 +490,14 @@ final class UpdateManager: ObservableObject {
     private func showReleaseNotes(for release: GitHubRelease) {
         let alert = NSAlert()
         let versionText = latestReleaseVersion.isEmpty ? release.tagName : "v\(latestReleaseVersion)"
-        alert.messageText = "What's New in \(AppName.displayName) \(versionText)"
-        alert.informativeText = "Release notes from GitHub."
+        alert.messageText = "Novedades de \(AppName.displayName) \(versionText)"
         alert.alertStyle = .informational
         alert.icon = NSApp.applicationIconImage
         alert.accessoryView = releaseNotesView(text: releaseNotesText(for: release))
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cerrar")
 
         if let releaseURL = URL(string: release.htmlUrl) {
-            alert.addButton(withTitle: "Open on GitHub")
+            alert.addButton(withTitle: "Abrir en GitHub")
             let response = alert.runModal()
             if response == .alertSecondButtonReturn {
                 NSWorkspace.shared.open(releaseURL)
@@ -532,7 +509,7 @@ final class UpdateManager: ObservableObject {
 
     private func releaseNotesText(for release: GitHubRelease) -> String {
         guard let body = releaseNotesBody(from: release.body) else {
-            return "No release notes were published for this version."
+            return "Esta versión no tiene notas."
         }
 
         return body
@@ -680,16 +657,6 @@ final class UpdateManager: ObservableObject {
         ))
     }
 
-    private func showErrorAlert(_ message: String) {
-        let alert = NSAlert()
-        alert.messageText = "Update Check Failed"
-        alert.informativeText = message
-        alert.alertStyle = .warning
-        alert.icon = NSApp.applicationIconImage
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
-    }
-
     // MARK: - Download and Install
 
     func cancelDownload() {
@@ -700,18 +667,12 @@ final class UpdateManager: ObservableObject {
     }
 
     func downloadAndInstall(release: GitHubRelease) {
-        guard let dmgAsset = release.assets.first(where: { $0.name.hasSuffix(".dmg") }) else {
-            if let url = URL(string: release.htmlUrl) {
-                NSWorkspace.shared.open(url)
-            }
-            return
-        }
-
-        guard let downloadURL = URL(string: dmgAsset.browserDownloadUrl) else { return }
+        guard let installer = release.macInstaller,
+              let downloadURL = URL(string: installer.browserDownloadUrl) else { return }
 
         activeDownloadTask?.cancel()
         activeDownloadTask = Task {
-            await performUpdate(downloadURL: downloadURL, expectedSize: dmgAsset.size)
+            await performUpdate(downloadURL: downloadURL, expectedSize: installer.size)
         }
     }
 
@@ -722,7 +683,7 @@ final class UpdateManager: ObservableObject {
         do {
             try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
         } catch {
-            updateStatus = .error("Failed to create temp directory: \(error.localizedDescription)")
+            updateStatus = .error("No se ha podido preparar la descarga: \(error.localizedDescription)")
             return
         }
 
@@ -794,7 +755,7 @@ final class UpdateManager: ObservableObject {
             try? fm.removeItem(at: tempDir)
             return
         } catch {
-            updateStatus = .error("Download failed: \(error.localizedDescription)")
+            updateStatus = .error("La descarga ha fallado: \(error.localizedDescription)")
             downloadProgress = nil
             try? fm.removeItem(at: tempDir)
             return
@@ -822,7 +783,7 @@ final class UpdateManager: ObservableObject {
             let volumeURL = URL(fileURLWithPath: mountPoint)
             let contents = try fm.contentsOfDirectory(at: volumeURL, includingPropertiesForKeys: nil)
             guard let appBundle = contents.first(where: { $0.pathExtension == "app" }) else {
-                updateStatus = .error("No .app found in DMG.")
+                updateStatus = .error("La descarga no contiene la app.")
                 try? fm.removeItem(at: tempDir)
                 return
             }
@@ -841,7 +802,7 @@ final class UpdateManager: ObservableObject {
             replaceAndRelaunch(stagedApp: stagedApp, stagingDir: stagingDir)
 
         } catch {
-            updateStatus = .error("Install failed: \(error.localizedDescription)")
+            updateStatus = .error("La instalación ha fallado: \(error.localizedDescription)")
             try? fm.removeItem(at: tempDir)
         }
     }

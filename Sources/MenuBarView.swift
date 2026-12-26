@@ -363,20 +363,10 @@ struct MenuBarView: View {
                 NotificationCenter.default.post(name: .showSettings, object: nil)
             }
 
-            Button {
-                Task {
-                    await updateManager.checkForUpdates(userInitiated: true)
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    if updateManager.isChecking {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                    Text(updateManager.isChecking ? "Checking for Updates..." : "Check for Updates")
-                }
+            Button(updateManager.isChecking ? "Buscando actualizaciones…" : "Buscar actualizaciones") {
+                Task { await updateManager.checkForUpdates(userInitiated: true) }
             }
-            .disabled(updateManager.isChecking)
+            .disabled(updateManager.isChecking || !updateManager.updateStatus.allowsCheck)
 
             if updateManager.updateAvailable {
                 Divider()

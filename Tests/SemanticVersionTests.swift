@@ -6,6 +6,11 @@ enum SemanticVersionTests {
         testCoreVersionOrdering()
         testOfficialPrereleaseOrdering()
         testInvalidVersionsAreRejected()
+        testOnlyReleasesWithAMacInstallerCount()
+        TestSupport.expect(UpdateStatus.error("offline").allowsCheck, "A failed install must allow a new check")
+        for status in [UpdateStatus.downloading, .installing, .readyToRelaunch] {
+            TestSupport.expect(!status.allowsCheck, "Do not replace an update in progress")
+        }
     }
 
     private static func testCoreVersionOrdering() {
@@ -47,6 +52,19 @@ enum SemanticVersionTests {
         for value in invalid {
             TestSupport.expectEqual(SemanticVersion(value), nil)
         }
+    }
+
+    /// En el repositorio también se publican las versiones de Windows.
+    private static func testOnlyReleasesWithAMacInstallerCount() {
+        func installer(_ files: [String]) -> String? {
+            let assets = files.map { #"{"name": "\#($0)", "browser_download_url": "https://example.com/\#($0)", "size": 1}"# }
+            let json = #"{"tag_name": "v9.0.0", "html_url": "https://example.com", "published_at": "2026-01-01T00:00:00Z", "assets": ["#
+                + assets.joined(separator: ",") + "]}"
+            return try! JSONDecoder().decode(GitHubRelease.self, from: Data(json.utf8)).macInstaller?.name
+        }
+        TestSupport.expectEqual(installer(["FreeFlow-Setup-0.1.0.exe"]), nil)
+        TestSupport.expectEqual(installer([]), nil)
+        TestSupport.expectEqual(installer(["FreeFlow-Setup-9.0.0.exe", "FreeFlow.dmg"]), "FreeFlow.dmg")
     }
 
     private static func version(_ value: String) -> SemanticVersion {

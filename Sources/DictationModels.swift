@@ -138,6 +138,23 @@ enum DictationModels {
         return models.contains(current) ? current : models.first
     }
 
+    /// Lo que queda de un modelo de Groq. Los usos vuelven de uno en uno, no todos a medianoche.
+    static func quota(_ snapshot: GroqRateLimitSnapshot, at now: Date = Date()) -> String {
+        let remaining = snapshot.remaining(at: now)
+        let left = "\(remaining == 1 ? "Queda" : "Quedan") \(remaining) de \(snapshot.limitRequests) usos."
+        let minutes = Int(snapshot.secondsPerRequest / 60)
+        return remaining < snapshot.limitRequests && minutes > 1 ? left + " Vuelve uno cada \(minutes) minutos." : left
+    }
+
+    /// Lo mismo para la fila cerrada, con los modelos que se van a usar: «Quedan 3 usos en A y 88 en B.»
+    /// Sin lectura de un modelo, no sale.
+    static func quota(_ readings: [(model: String, snapshot: GroqRateLimitSnapshot)], at now: Date = Date()) -> String? {
+        guard let first = readings.first else { return nil }
+        let remaining = first.snapshot.remaining(at: now)
+        let others = readings.dropFirst().map { " y \($0.snapshot.remaining(at: now)) en \($0.model)" }.joined()
+        return (remaining == 1 ? "Queda 1 uso" : "Quedan \(remaining) usos") + " en \(first.model)\(others)."
+    }
+
     /// Primer modelo al cambiar de proveedor: el que ya había, si también lo tiene.
     static func cleanupModel(_ current: String, movedTo baseURL: String) -> String {
         let models = ModelConfiguration.llmModels(forBaseURL: baseURL)

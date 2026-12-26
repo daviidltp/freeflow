@@ -14,5 +14,7 @@ FreeFlow es un dictado para la barra de menús de macOS. Usa `swiftc` directamen
 | `Sources/PipelineHistoryStore.swift` | Historial local |
 | `Sources/UpdateManager.swift` | Actualizador |
 | `Sources/DictationModels.swift` | Qué modelos de voz y de limpieza se pueden elegir |
+| `Sources/Dropdown.swift`, `Sources/DropdownCore.swift` | Desplegable propio de la app |
+| `Sources/RecommendedSettings.swift` | Ajustes que llevan la etiqueta «Recomendado» |
 | `Sources/SettingsView.swift`, `Sources/GeneralSettingsView.swift`, `Sources/SetupView.swift` | Interfaz SwiftUI |
 | `Tests/` | Pruebas ejecutables sin dependencias |

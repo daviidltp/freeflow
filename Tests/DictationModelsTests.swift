@@ -10,6 +10,12 @@ enum DictationModelsTests {
         testSavedChoicesAreShownAsTheyWork()
         testCloudVoicesFindTheirKey()
         testCleanupOffersOnlyWhatWorks()
+        testQuotaSaysWhatIsLeft()
+        let fallback = "openai/gpt-oss-20b"
+        let cloud = PostProcessingService(apiKey: "", baseURL: groq, preferredModel: qwen, preferredFallbackModel: fallback)
+        TestSupport.expectEqual(cloud.candidateCleanupModels(), [qwen, fallback, gptOSS])
+        let single = PostProcessingService(apiKey: "", baseURL: groq, preferredModel: qwen, preferredFallbackModel: qwen)
+        TestSupport.expectEqual(single.candidateCleanupModels(), [qwen])
         await testReviewStartsWithTheChosenModel()
     }
 
@@ -43,6 +49,21 @@ enum DictationModelsTests {
                 : engine.rawValue,
             DictationModels.activeCleanup(usesAI: usesAI, models: models, current: model)
         )
+    }
+
+    private static func testQuotaSaysWhatIsLeft() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        func reading(_ remaining: Int) -> GroqRateLimitSnapshot {
+            GroqRateLimitSnapshot(limitRequests: 100, remainingRequests: remaining, resetSeconds: nil, capturedAt: now)
+        }
+        TestSupport.expectEqual(DictationModels.quota(reading(3), at: now), "Quedan 3 de 100 usos. Vuelve uno cada 14 minutos.")
+        TestSupport.expectEqual(
+            DictationModels.quota(reading(0), at: now.addingTimeInterval(900)), "Queda 1 de 100 usos. Vuelve uno cada 14 minutos."
+        )
+        TestSupport.expectEqual(DictationModels.quota(reading(100), at: now), "Quedan 100 de 100 usos.")
+        TestSupport.expectEqual(DictationModels.quota([("a", reading(3)), ("b", reading(88))], at: now), "Quedan 3 usos en a y 88 en b.")
+        TestSupport.expectEqual(DictationModels.quota([("b", reading(1))], at: now), "Queda 1 uso en b.")
+        TestSupport.expectEqual(DictationModels.quota([], at: now), nil)
     }
 
     private static func testSavedChoicesAreShownAsTheyWork() {
