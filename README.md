@@ -41,7 +41,7 @@ Descarga `FreeFlow.dmg` de la última versión `v…` en [Releases](https://gith
 
 ### Requisitos para compilarla
 
-- Un Mac con macOS 13 o superior.
+- Un Mac con macOS 14 o superior (la app descargada funciona desde macOS 13).
 - Las herramientas de línea de comandos de Apple. Si no las tienes: `xcode-select --install`.
 - Una API key gratuita de [Groq](https://console.groq.com/keys) (o cualquier proveedor compatible con OpenAI).
 

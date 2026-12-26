@@ -112,6 +112,9 @@ enum DictationModelsTests {
         TestSupport.expectEqual(DictationModels.cleanupModel(gptOSS, movedTo: groq), gptOSS)
         TestSupport.expectEqual(DictationModels.cleanupModel(qwen, movedTo: DictationModels.cerebrasURL), "qwen-3.8-27b")
         TestSupport.expectEqual(DictationModels.cloudflareAccount(in: cloudflare), "abc")
+        // La reserva nunca es el mismo modelo que limpia: si no, no habría segundo intento.
+        TestSupport.expectEqual(DictationModels.fallbackModel(gptOSS, for: gptOSS, baseURL: groq), qwen)
+        TestSupport.expectEqual(DictationModels.fallbackModel(gptOSS, for: qwen, baseURL: groq), gptOSS)
     }
 
     private static func testReviewStartsWithTheChosenModel() async {

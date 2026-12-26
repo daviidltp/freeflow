@@ -85,7 +85,12 @@ extension AppState {
 
     /// `nil` es «Sin IA».
     func selectCleanup(_ model: String?) {
-        if let model { postProcessingModel = model }
+        if let model {
+            postProcessingModel = model
+            postProcessingFallbackModel = DictationModels.fallbackModel(
+                postProcessingFallbackModel, for: model, baseURL: committedAPIConfiguration.baseURL
+            )
+        }
         setUsesAICleanup(model != nil)
     }
 
@@ -107,8 +112,16 @@ extension AppState {
         let current = committedAPIConfiguration
         if let text {
             postProcessingModel = text
+            postProcessingFallbackModel = text
+            contextModel = text
         } else if DictationModels.host(of: previous.baseURL) != DictationModels.host(of: current.baseURL) {
             postProcessingModel = DictationModels.cleanupModel(postProcessingModel, movedTo: current.baseURL)
+            postProcessingFallbackModel = DictationModels.fallbackModel(
+                DictationModels.cleanupModel(postProcessingFallbackModel, movedTo: current.baseURL),
+                for: postProcessingModel,
+                baseURL: current.baseURL
+            )
+            contextModel = DictationModels.cleanupModel(contextModel, movedTo: current.baseURL)
         }
 
         let voiceURL = DictationModels.voiceURL(current)

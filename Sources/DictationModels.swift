@@ -145,4 +145,10 @@ enum DictationModels {
         let fast = "@cf/meta/llama-3.1-8b-instruct-fast"
         return models.contains(fast) ? fast : models.first ?? current
     }
+
+    /// Modelo de reserva: el que ya había, salvo que sea el mismo que limpia.
+    static func fallbackModel(_ current: String, for primary: String, baseURL: String) -> String {
+        guard current == primary else { return current }
+        return ModelConfiguration.llmModels(forBaseURL: baseURL).first { $0 != primary } ?? current
+    }
 }

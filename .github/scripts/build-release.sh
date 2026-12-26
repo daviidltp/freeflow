@@ -9,7 +9,11 @@ version="${1:?Falta la versión}"
 : "${NOTARY_KEY:?}" "${NOTARY_KEY_ID:?}" "${NOTARY_ISSUER_ID:?}"
 identity="${CODESIGN_IDENTITY:-Developer ID Application: David Lopez (T5TC78YWL2)}"
 
+[[ -f "$NOTARY_KEY" ]] || { echo "No existe $NOTARY_KEY" >&2; exit 2; }
+NOTARY_KEY="$(realpath "$NOTARY_KEY")"
+
 cd "$(dirname "$0")/../.."
+.github/scripts/changelog-section.sh "$version" >/dev/null
 [[ -z "$(git status --porcelain)" ]] || { echo "Hay cambios sin guardar." >&2; exit 1; }
 trap 'git checkout -q -- Info.plist' EXIT
 
