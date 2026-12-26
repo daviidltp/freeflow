@@ -84,29 +84,27 @@ enum VocabularyMatcher {
     }
 
     /// Capa 2: corrige lo que suena como un término del diccionario ("Bootkey" -> "Budky",
-    /// "Tetris Code" -> "T3 Code"). Solo mira nombres propios: palabras en mayúscula que no
-    /// abren frase, o que la abren pero suenan igual del todo.
+    /// "Tetris Code" -> "T3 Code"). Solo mira nombres propios: palabras en mayúscula. Una sola
+    /// palabra que abre frase no se toca, porque ahí la mayúscula no dice nada.
     static func applyProperNounPhonetic(to text: String, terms: [String]) -> String {
         let tokens = tokenize(text)
         let known = Set(terms.flatMap { [normalizedKey($0)] + $0.split(separator: " ").map { normalizedKey(String($0)) } })
         let sounds = terms.filter { normalizedKey($0).count >= 5 }.map { term in
-            (term: term, code: phoneticCode(term), words: term.split(separator: " ").count)
+            (term: term, codes: term.split(separator: " ").map { phoneticCode(String($0)) })
         }
         var edits: [Edit] = []
         var index = 0
         while index < tokens.count {
             var best: (score: Double, term: String, length: Int)?
-            for (term, code, words) in sounds where index + words <= tokens.count {
-                let window = tokens[index..<(index + words)]
+            for (term, codes) in sounds where index + codes.count <= tokens.count {
+                let window = tokens[index..<(index + codes.count)]
                 let span = window.first!.range.lowerBound..<window.last!.range.upperBound
                 guard window.allSatisfy({ $0.raw.first!.isUppercase || $0.raw.first!.isNumber }),
                       !window.allSatisfy({ known.contains($0.key) }),
-                      !containsBoundaryPunctuation(String(text[span])) else { continue }
-                let heard = phoneticCode(window.map(\.raw).joined(separator: " "))
-                guard heard.count >= 4, heard.first == code.first else { continue }
-                let score = sequenceSimilarity(heard, code)
-                let required = isSentenceStart(span.lowerBound, in: text) ? 1 : properNounMinSimilarity
-                if score >= required, score > best?.score ?? 0 { best = (score, term, words) }
+                      !containsBoundaryPunctuation(String(text[span])),
+                      codes.count > 1 || !isSentenceStart(span.lowerBound, in: text),
+                      let score = soundSimilarity(window.map { phoneticCode($0.raw) }, codes) else { continue }
+                if score > best?.score ?? 0 { best = (score, term, codes.count) }
             }
             if let best {
                 let span = tokens[index].range.lowerBound..<tokens[index + best.length - 1].range.upperBound
@@ -119,8 +117,19 @@ enum VocabularyMatcher {
         return applyEdits(edits, to: text)
     }
 
+    /// Parecido entre lo oído y un término, o `nil` si no llega. Cada palabra tiene que parecerse
+    /// por sí sola: "T3 Core" no es "T3 Code" por mucho que la primera coincida.
+    private static func soundSimilarity(_ heard: [String], _ term: [String]) -> Double? {
+        guard heard.first?.first.map({ blurred(String($0)) }) == term.first?.first.map({ blurred(String($0)) }),
+              zip(heard, term).allSatisfy({
+                  sequenceSimilarity($0, $1) >= 0.78 && sequenceSimilarity(blurred($0), blurred($1)) >= 0.80
+              }) else { return nil }
+        let score = sequenceSimilarity(blurred(heard.joined()), blurred(term.joined()))
+        return score >= properNounMinSimilarity ? score : nil
+    }
+
     private static func isSentenceStart(_ position: String.Index, in text: String) -> Bool {
-        text[..<position].last { !$0.isWhitespace }.map { ".?!¿¡:«\"\n".contains($0) } ?? true
+        text[..<position].last { !$0.isWhitespace || $0.isNewline }.map { ".?!¿¡:«\"\n".contains($0) } ?? true
     }
 
     // MARK: - Fonética y alineamiento
@@ -130,21 +139,28 @@ enum VocabularyMatcher {
         return String(folded.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
     }
 
-    /// Cómo suena, a grandes rasgos y con oído español: sin distinguir b/p, d/t ni g/k, que son
-    /// las que el modelo confunde en los nombres ingleses.
+    /// Cómo suena con oído español.
     static func phoneticCode(_ text: String) -> String {
         // Una letra suelta delante de una cifra se dice por su nombre: "T3" -> "te tres".
         var s = normalizedKey(text.replacingOccurrences(of: #"\b[Tt](?=\d)"#, with: "te", options: .regularExpression))
         let rules: [(String, String)] = [
-            ("3", "tres"), ("ph", "f"), ("qu", "k"), ("dgie", "tki"), ("dg", "tk"),
+            ("3", "tres"), ("ph", "f"), ("qu", "k"), ("dgie", "dki"), ("dg", "dk"),
             ("oo", "u"), ("ee", "i"), ("ey", "i"), ("w", "u"), ("y", "i"), ("z", "s"), ("v", "b"),
             ("ce", "se"), ("ci", "si"), ("ck", "k"), ("c", "k"), ("h", ""), ("x", "ks"),
-            ("d", "t"), ("g", "k"), ("p", "b"),
         ]
         for (target, replacement) in rules {
             s = s.replacingOccurrences(of: target, with: replacement)
         }
-        return s.reduce(into: "") { if $0.last != $1 { $0.append($1) } }
+        return collapsed(s)
+    }
+
+    /// Sin distinguir b/p, d/t ni g/k, que son las que el modelo confunde en los nombres ingleses.
+    private static func blurred(_ code: String) -> String {
+        collapsed(String(code.map { ["d": "t", "g": "k", "p": "b"][$0] ?? $0 }))
+    }
+
+    private static func collapsed(_ code: String) -> String {
+        code.reduce(into: "") { if $0.last != $1 { $0.append($1) } }
     }
 
     /// Similitud Gestalt (como `difflib.SequenceMatcher.ratio`): 2 * coincidencias / suma de longitudes.

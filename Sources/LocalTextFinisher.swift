@@ -7,8 +7,9 @@ enum LocalTextFinisher {
     static let splitFromWords = 70
 
     private static let spokenBreakRegex = try! NSRegularExpression(
-        // Con un artículo o preposición delante se está hablando de ello: "en el salto de línea".
-        pattern: #"(?i)[\s,.;:]*(?<!\b(?:el|un|al|del|la|una|de|en|con|lo|ese|este|esa|esta|cada|the|a) )\b(?:punto y aparte|nueva l[ií]nea|nuevo p[aá]rrafo|salto de l[ií]nea|new line|new paragraph)\b[\s,.;:]*"#
+        // Entre comillas o con un artículo o preposición delante se está hablando de ello:
+        // "en el salto de línea", "sin salto de línea".
+        pattern: #"(?i)[\s,.;:]*(?<![«"“'])(?<!\b(?:el|un|al|del|la|una|de|en|con|sin|ni|por|para|como|lo|ese|este|esa|esta|otro|otra|cada|mi|tu|su|the|a) )\b(?:punto y aparte|nueva l[ií]nea|nuevo p[aá]rrafo|salto de l[ií]nea|new line|new paragraph)\b[\s,.;:]*"#
     )
 
     /// Arranques con los que se cambia de tema al hablar.
