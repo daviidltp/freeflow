@@ -660,12 +660,6 @@ enum IslandChipStyle: String, CaseIterable, Identifiable {
         IslandChipStyle(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .classic
     }
 
-    var label: String {
-        switch self {
-        case .classic: return "Clásico"
-        case .dots: return "Puntos (Hex)"
-        }
-    }
 }
 
 // MARK: - Tema
@@ -679,14 +673,6 @@ enum IslandThemePreference: String, CaseIterable, Identifiable {
     static let storageKey = "island_theme"
 
     var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .system: return "Automático"
-        case .light: return "Claro"
-        case .dark: return "Oscuro"
-        }
-    }
 
     /// Si el chip va oscuro, dado el aspecto actual del sistema.
     func isDark(system: ColorScheme) -> Bool {

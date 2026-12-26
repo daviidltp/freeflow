@@ -10,7 +10,15 @@ enum DictationReview {
     /// Una palabra suelta no da contexto para corregir nada.
     static let minimumWords = 2
 
-    static var isEnabled: Bool { UserDefaults.standard.bool(forKey: storageKey) }
+    static var isEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: storageKey) }
+        set { UserDefaults.standard.set(newValue, forKey: storageKey) }
+    }
+
+    /// El elegido primero y el otro de reserva. Uno que no se ha probado para repasar no cuenta.
+    static func models(first preferred: String) -> [String] {
+        models.contains(preferred) ? [preferred] + models.filter { $0 != preferred } : models
+    }
 
     static func timeout(for text: String) -> TimeInterval { 1 + 0.006 * Double(wordCount(text)) }
 

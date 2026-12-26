@@ -9,7 +9,7 @@ struct StyleView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 28) {
-                PageHeader("Style")
+                PageHeader("Estilo")
                 PageTabBar(StyleGroup.allCases, selection: $group, title: \.title)
             }
             .padding(.horizontal, 40)

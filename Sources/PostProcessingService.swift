@@ -165,7 +165,7 @@ Behavior:
         guard !apiKey.isEmpty, URL(string: baseURL)?.host?.lowercased() == "api.groq.com" else { return nil }
         return await withTaskGroup(of: (text: String, model: String)?.self) { group in
             group.addTask {
-                for model in DictationReview.models
+                for model in DictationReview.models(first: self.preferredModel)
                 where !(await LLMCooldownManager.shared.isInCooldown(self.cooldownKey(for: model))) {
                     if let answer = try? await self.reviewAnswer(text, vocabulary: vocabulary, model: model) {
                         return DictationReview.accepted(answer, for: text, vocabulary: vocabulary).map { ($0, model) }

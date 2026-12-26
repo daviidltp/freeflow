@@ -33,11 +33,11 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .home: return "Dictation"
-        case .dictionary: return "Dictionary"
-        case .snippets: return "Snippets"
-        case .style: return "Style"
-        case .insights: return "Insights"
+        case .home: return "Inicio"
+        case .dictionary: return "Diccionario"
+        case .snippets: return "Fragmentos"
+        case .style: return "Estilo"
+        case .insights: return "Estadísticas"
         case .settings: return "Ajustes"
         case .debug: return "Debug"
         }
@@ -45,7 +45,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
-        case .home: return "mic"
+        case .home: return "house"
         case .dictionary: return "character.book.closed"
         case .snippets: return "scissors"
         case .style: return "textformat"
@@ -596,6 +596,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var hotkeyMonitoringErrorMessage: String?
     @Published var isDebugOverlayActive = false
     @Published var selectedSettingsTab: SettingsTab? = .home
+    @Published var selectedSettingsPage: SettingsPage = .dictation
     @Published var pipelineHistory: [PipelineHistoryItem] = []
     @Published var debugStatusMessage = "Idle"
     @Published var debugShowsUpdateReminderAfterDictation = false
@@ -1404,7 +1405,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         customSystemPrompt: capturedCustomSystemPrompt,
                         outputLanguage: self.outputLanguage,
                         dictationLanguage: Self.dictationLanguageName(for: self.transcriptionLanguage),
-                        preserveExactWording: self.preserveExactWording
+                        preserveExactWording: self.skipsCleanup(afterLocalFailure: localFailure)
                     )
                 }
                 finalTranscript = result.finalTranscript
@@ -1690,10 +1691,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    var shortcutStartDelayMilliseconds: Int {
-        Int((shortcutStartDelay * 1000).rounded())
-    }
-
     func savedCustomShortcut(for role: ShortcutRole) -> ShortcutBinding? {
         switch role {
         case .hold:
@@ -1745,23 +1742,23 @@ final class AppState: ObservableObject, @unchecked Sendable {
         if role == .hold || role == .toggle {
             let otherDictationBinding = role == .hold ? toggleShortcut : holdShortcut
             guard !binding.conflicts(with: otherDictationBinding) else {
-                return "Hold and tap shortcuts must be distinct."
+                return "Mantener y pulsar necesitan atajos distintos."
             }
         }
 
         if role != .copyAgain, binding.conflicts(with: copyAgainShortcut) {
-            return "This shortcut is already used by Paste Again."
+            return "Ese atajo ya es el de pegar otra vez."
         }
         if role == .copyAgain {
             if binding.conflicts(with: holdShortcut) {
-                return "Paste Again cannot share a shortcut with Hold to Talk."
+                return "Ese atajo ya es el de mantener para dictar."
             }
             if binding.conflicts(with: toggleShortcut) {
-                return "Paste Again cannot share a shortcut with Tap to Toggle."
+                return "Ese atajo ya es el de empezar y parar."
             }
             if isCommandModeEnabled, commandModeStyle == .manual,
                bindingCollides(binding, with: commandModeManualModifier) {
-                return "Paste Again cannot share the Edit Mode modifier."
+                return "Esa tecla ya es la del modo edición."
             }
         }
 
@@ -1798,32 +1795,32 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let manualModifier = modifier.shortcutModifier
 
         if !holdBinding.isDisabled && holdBinding.modifiers.contains(manualModifier) {
-            return "That modifier is already part of the hold shortcut."
+            return "Esa tecla ya forma parte del atajo de mantener."
         }
         if !toggleBinding.isDisabled && toggleBinding.modifiers.contains(manualModifier) {
-            return "That modifier is already part of the tap shortcut."
+            return "Esa tecla ya forma parte del atajo de empezar y parar."
         }
         if !copyAgainBinding.isDisabled && copyAgainBinding.modifiers.contains(manualModifier) {
-            return "That modifier is already part of the Paste Again shortcut."
+            return "Esa tecla ya forma parte del atajo de pegar otra vez."
         }
         // Modifier-only bindings carry identity in keyCode, not modifiers.
         if !holdBinding.isDisabled,
            holdBinding.kind == .modifierKey,
            let bindingModifier = ShortcutBinding.modifier(forKeyCode: holdBinding.keyCode),
            bindingModifier == manualModifier {
-            return "That modifier is already the hold shortcut."
+            return "Esa tecla ya es el atajo de mantener."
         }
         if !toggleBinding.isDisabled,
            toggleBinding.kind == .modifierKey,
            let bindingModifier = ShortcutBinding.modifier(forKeyCode: toggleBinding.keyCode),
            bindingModifier == manualModifier {
-            return "That modifier is already the tap shortcut."
+            return "Esa tecla ya es el atajo de empezar y parar."
         }
         if !copyAgainBinding.isDisabled,
            copyAgainBinding.kind == .modifierKey,
            let bindingModifier = ShortcutBinding.modifier(forKeyCode: copyAgainBinding.keyCode),
            bindingModifier == manualModifier {
-            return "That modifier is already the Paste Again shortcut."
+            return "Esa tecla ya es el atajo de pegar otra vez."
         }
 
         return nil
@@ -2794,6 +2791,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
         )
     }
 
+    /// «Sin IA» también vale cuando Cohere falla y el dictado se transcribe en la nube.
+    private func skipsCleanup(afterLocalFailure localFailure: String?) -> Bool {
+        preserveExactWording || (localFailure != nil && activeCleanupModel == nil)
+    }
+
     private func processTranscript(
         _ rawTranscript: String,
         intent: SessionIntent,
@@ -3328,7 +3330,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             customSystemPrompt: self.customSystemPrompt,
                             outputLanguage: self.outputLanguage,
                             dictationLanguage: Self.dictationLanguageName(for: self.transcriptionLanguage),
-                            preserveExactWording: self.preserveExactWording
+                            preserveExactWording: self.skipsCleanup(afterLocalFailure: localFailure)
                         )
                     }
                     try Task.checkCancellation()
@@ -3988,6 +3990,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         clearPendingOverlayDismissToken()
         overlayManager.dismiss()
         selectedSettingsTab = .settings
+        selectedSettingsPage = .app
         NotificationCenter.default.post(name: .showSettings, object: nil)
 
         DispatchQueue.main.async {

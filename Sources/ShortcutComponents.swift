@@ -1,91 +1,67 @@
 import SwiftUI
 import AppKit
 
-struct DictationShortcutEditor: View {
-    @EnvironmentObject var appState: AppState
+/// Graba un atajo: escucha el teclado y guarda la última combinación hasta que se confirma.
+final class ShortcutCapture: ObservableObject {
+    @Published private(set) var binding: ShortcutBinding?
 
-    let showsIntroText: Bool
-    let onCaptureStateChange: ((Bool) -> Void)?
+    private var backend: LocalShortcutCaptureBackend?
+    private var inputState = ShortcutInputState()
+    private var completion: ((ShortcutBinding?) -> Void)?
 
-    @State private var activeCaptureRole: ShortcutRole?
-    @State private var holdValidationMessage: String?
-    @State private var toggleValidationMessage: String?
-    @State private var copyAgainValidationMessage: String?
+    /// `completion` recibe el atajo confirmado, o `nil` si no se llegó a pulsar ninguno.
+    func start(completion: @escaping (ShortcutBinding?) -> Void) {
+        stop()
+        self.completion = completion
 
-    init(showsIntroText: Bool = true, onCaptureStateChange: ((Bool) -> Void)? = nil) {
-        self.showsIntroText = showsIntroText
-        self.onCaptureStateChange = onCaptureStateChange
+        let backend = LocalShortcutCaptureBackend()
+        backend.onInputEvent = { [weak self] inputEvent in
+            guard let self else { return }
+            self.inputState = ShortcutMatcher.reduce(
+                state: self.inputState,
+                event: inputEvent,
+                configuration: .disabled
+            ).state
+
+            guard case .modifierChanged(let keyCode, _) = inputEvent else { return }
+            if let binding = ShortcutBinding.fromModifierKeyCode(
+                keyCode,
+                pressedModifierKeyCodes: self.inputState.pressedModifierKeyCodes,
+                allowBareModifier: true
+            ) {
+                self.binding = binding
+            }
+        }
+        backend.onKeyDownEvent = { [weak self] event in
+            guard let self else { return }
+            // Con algo ya grabado, Intro y Esc lo guardan; sin nada, son teclas como las demás.
+            if self.binding != nil, [36, 76, 53].contains(event.keyCode) {
+                self.finish()
+                return
+            }
+            guard !ShortcutBinding.modifierKeyCodes.contains(event.keyCode),
+                  let binding = ShortcutBinding.from(
+                      event: event,
+                      pressedModifierKeyCodes: self.inputState.pressedModifierKeyCodes
+                  ) else { return }
+            self.binding = binding
+        }
+        backend.start()
+        self.backend = backend
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if showsIntroText {
-                Text("Hold to record, tap to start and stop, and press the toggle shortcut while holding to latch into tap mode. You can disable either workflow or turn both shortcuts off.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+    func finish() {
+        let binding = binding, completion = completion
+        stop()
+        completion?(binding)
+    }
 
-            if appState.holdShortcut.isDisabled && appState.toggleShortcut.isDisabled {
-                Label("Both dictation shortcuts are disabled.", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-
-            ShortcutRoleSection(
-                role: .hold,
-                selection: appState.holdShortcut,
-                validationMessage: holdValidationMessage,
-                isCapturing: Binding(
-                    get: { activeCaptureRole == .hold },
-                    set: { activeCaptureRole = $0 ? .hold : nil }
-                ),
-                onSelect: { binding in
-                    holdValidationMessage = appState.setShortcut(binding, for: .hold)
-                }
-            )
-
-            ShortcutRoleSection(
-                role: .toggle,
-                selection: appState.toggleShortcut,
-                validationMessage: toggleValidationMessage,
-                isCapturing: Binding(
-                    get: { activeCaptureRole == .toggle },
-                    set: { activeCaptureRole = $0 ? .toggle : nil }
-                ),
-                onSelect: { binding in
-                    toggleValidationMessage = appState.setShortcut(binding, for: .toggle)
-                }
-            )
-
-            ShortcutRoleSection(
-                role: .copyAgain,
-                selection: appState.copyAgainShortcut,
-                validationMessage: copyAgainValidationMessage,
-                isCapturing: Binding(
-                    get: { activeCaptureRole == .copyAgain },
-                    set: { activeCaptureRole = $0 ? .copyAgain : nil }
-                ),
-                onSelect: { binding in
-                    copyAgainValidationMessage = appState.setShortcut(binding, for: .copyAgain)
-                }
-            )
-
-            Text("Custom shortcuts can use regular keys, modifier-only shortcuts, or modifier combinations.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if appState.usesFnShortcut {
-                Text("Tip: If Fn opens the Emoji picker, go to System Settings > Keyboard and change \"Press fn key to\" to \"Do Nothing\".")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-        }
-        .onChange(of: activeCaptureRole) { role in
-            onCaptureStateChange?(role != nil)
-        }
-        .onDisappear {
-            onCaptureStateChange?(false)
-        }
+    func stop() {
+        backend?.stop()
+        backend = nil
+        inputState = ShortcutInputState()
+        binding = nil
+        completion = nil
     }
 }
 
@@ -168,9 +144,7 @@ private struct ShortcutCaptureRow: View {
     let onSelectSaved: (ShortcutBinding) -> Void
     let onCapture: (ShortcutBinding) -> Void
 
-    @State private var captureBackend: LocalShortcutCaptureBackend?
-    @State private var captureInputState = ShortcutInputState()
-    @State private var currentBinding: ShortcutBinding?
+    @StateObject private var capture = ShortcutCapture()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -210,7 +184,7 @@ private struct ShortcutCaptureRow: View {
 
                 Button(isCapturing ? "Done" : "Record…") {
                     if isCapturing {
-                        finishCapture()
+                        capture.finish()
                     } else {
                         startCapture()
                     }
@@ -227,7 +201,7 @@ private struct ShortcutCaptureRow: View {
 
             if isCapturing {
                 Label(
-                    currentBinding == nil
+                    capture.binding == nil
                         ? "Press and hold the shortcut you want."
                         : "Press Esc or Enter to save.",
                     systemImage: "keyboard"
@@ -237,90 +211,26 @@ private struct ShortcutCaptureRow: View {
             }
         }
         .onDisappear {
-            stopCapture(clearCaptureState: true)
+            cancelCapture()
         }
     }
 
     private func startCapture() {
-        stopCapture(clearCaptureState: false)
         isCapturing = true
-        captureInputState = ShortcutInputState()
-        currentBinding = nil
-
-        let backend = LocalShortcutCaptureBackend()
-        backend.onInputEvent = { inputEvent in
-            let result = ShortcutMatcher.reduce(
-                state: captureInputState,
-                event: inputEvent,
-                configuration: .disabled
-            )
-            captureInputState = result.state
-
-            guard case .modifierChanged(let keyCode, _) = inputEvent else { return }
-            if let binding = ShortcutBinding.fromModifierKeyCode(
-                keyCode,
-                pressedModifierKeyCodes: captureInputState.pressedModifierKeyCodes,
-                allowBareModifier: true
-            ) {
-                currentBinding = binding
-            }
-        }
-        backend.onKeyDownEvent = { event in
-            let isReturnKey = event.keyCode == 36 || event.keyCode == 76
-            let hasPendingCapture = currentBinding != nil
-
-            if isReturnKey && hasPendingCapture {
-                finishCapture()
-                return
-            }
-            if event.keyCode == 53 && hasPendingCapture {
-                finishCapture()
-                return
-            }
-
-            guard !ShortcutBinding.modifierKeyCodes.contains(event.keyCode) else {
-                return
-            }
-
-            guard let binding = ShortcutBinding.from(
-                event: event,
-                pressedModifierKeyCodes: captureInputState.pressedModifierKeyCodes
-            ) else {
-                return
-            }
-
-            currentBinding = binding
-        }
-        backend.start()
-        captureBackend = backend
-    }
-
-    private func finishCapture() {
-        guard let currentBinding else {
-            cancelCapture()
-            return
-        }
-        onCapture(currentBinding)
-        stopCapture(clearCaptureState: true)
-    }
-
-    private func cancelCapture() {
-        stopCapture(clearCaptureState: true)
-    }
-
-    private func stopCapture(clearCaptureState: Bool) {
-        captureBackend?.stop()
-        captureBackend = nil
-        captureInputState = ShortcutInputState()
-        currentBinding = nil
-        if clearCaptureState {
+        capture.start { binding in
+            if let binding { onCapture(binding) }
             isCapturing = false
         }
     }
 
+    private func cancelCapture() {
+        capture.stop()
+        isCapturing = false
+    }
+
     private var displayedBindingName: String {
-        if let currentBinding {
-            currentBinding.displayName
+        if let binding = capture.binding {
+            binding.displayName
         } else if let savedBinding {
             savedBinding.displayName
         } else {
@@ -330,12 +240,12 @@ private struct ShortcutCaptureRow: View {
 
     private var displayedBindingSubtitle: String {
         if isCapturing {
-            return currentBinding == nil ? "Recording shortcut…" : "Recorded shortcut"
+            return capture.binding == nil ? "Recording shortcut…" : "Recorded shortcut"
         }
         return savedBinding == nil ? "Record any key combo." : "Saved custom shortcut"
     }
 
     private var displayedBindingUsesMonospace: Bool {
-        currentBinding != nil || savedBinding != nil
+        capture.binding != nil || savedBinding != nil
     }
 }
