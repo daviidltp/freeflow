@@ -13,13 +13,13 @@ enum LocalTranscriptCleaner {
     ]
 
     private static let fillerRegex = try! NSRegularExpression(
-        pattern: #"(?i)(^|[\s,.;¿¡])(?:e+h+m*|e+m+|m{2,}|u+h+m*)\b[,.…]*(?=\s|$)"#,
+        pattern: #"(?i)(^|[\s,.;¿¡])(?:e+h+m*|e+m+|(?<![0-9] )m{2,}|u+h+m*)\b[,.…]*(?=\s|$)"#,
         options: []
     )
 
-    /// Solo con signo detrás: sin él puede ser una palabra («das ist eh egal»).
+    /// Solo con coma o puntos suspensivos detrás: sin ellos puede ser una palabra («das ist eh egal»).
     private static let punctuatedFillerRegex = try! NSRegularExpression(
-        pattern: #"(?i)(^|[\s,.;¿¡])(?:e+h+m*|m{2,}|u+h+m*)[,.…]+(?:[ \t]+|$)"#
+        pattern: #"(?i)(^|[.?!]\s+|[\s,;¿¡])(?:e+h+m*|(?<![0-9] )m{2,}|u+h+m*)(?:,|…|\.{3})[ \t]*((?-i:[¿¡]?[a-záéíóúüñ](?!\p{Lu})))?"#
     )
 
     private static let boundarySplitRegex = try! NSRegularExpression(
@@ -108,25 +108,24 @@ enum LocalTranscriptCleaner {
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // 4. Restaura mayúscula al inicio de frase si se quitó una muletilla delante.
-        return capitalizingSentences(text).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// Las muletillas que se le escapan al LLM. No toca nada más de lo que ha escrito.
-    static func removePunctuatedFillers(_ input: String) -> String {
-        let range = NSRange(input.startIndex..., in: input)
-        guard punctuatedFillerRegex.firstMatch(in: input, range: range) != nil else { return input }
-        return capitalizingSentences(
-            punctuatedFillerRegex.stringByReplacingMatches(in: input, range: range, withTemplate: "$1")
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func capitalizingSentences(_ input: String) -> String {
-        replaceMatches(in: input, regex: sentenceStartRegex) { match, source in
+        text = replaceMatches(in: text, regex: sentenceStartRegex) { match, source in
             guard let prefixRange = Range(match.range(at: 1), in: source),
                   let letterRange = Range(match.range(at: 2), in: source) else {
                 return ""
             }
             return String(source[prefixRange]) + String(source[letterRange]).uppercased()
+        }
+
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Las muletillas que se le escapan al LLM. No toca nada más de lo que ha escrito.
+    static func removePunctuatedFillers(_ input: String) -> String {
+        replaceMatches(in: input, regex: punctuatedFillerRegex) { match, source in
+            let before = Range(match.range(at: 1), in: source).map { String(source[$0]) } ?? ""
+            let next = Range(match.range(at: 2), in: source).map { String(source[$0]) } ?? ""
+            let startsSentence = before.isEmpty || before.contains { ".?!\n".contains($0) }
+            return before + (startsSentence ? next.uppercased() : next)
         }
     }
 

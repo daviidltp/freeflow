@@ -39,8 +39,8 @@ enum LocalTextFinisher {
         case .verbatim:
             return apply(style, to: heard.trimmingCharacters(in: .whitespacesAndNewlines), vocabulary: vocabulary)
         case .noFillers:
-            return finish(
-                LocalTranscriptCleaner.clean(heard, applyingCorrections: false), style: style, vocabulary: vocabulary
+            return apply(
+                style, to: LocalTranscriptCleaner.clean(heard, applyingCorrections: false), vocabulary: vocabulary
             )
         case .clean:
             return finish(LocalTranscriptCleaner.clean(heard), style: style, vocabulary: vocabulary)

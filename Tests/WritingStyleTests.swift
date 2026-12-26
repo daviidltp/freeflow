@@ -128,6 +128,12 @@ enum WritingStyleTests {
         TestSupport.expectEqual(write(.formal, .noFillers), "¿Puedes venir? Quedamos el martes, no, el jueves en casa.")
         // «Tal cual» no parte párrafos, no obedece órdenes de formato ni toca una sola palabra.
         let long = "Eh, nueva línea, punto y aparte. " + String(repeating: "Luego luego dije que que no, perdón. ", count: 20)
+        // Quitar muletillas tampoco parte párrafos ni obedece órdenes de formato.
+        let withoutFillers = LocalTextFinisher.finish(heard: long, style: .formal, cleanup: .noFillers)
+        TestSupport.expect(
+            withoutFillers.hasPrefix("Nueva línea, punto y aparte.") && !withoutFillers.contains("\n"),
+            "El centro solo quita muletillas y repeticiones"
+        )
         for style in WritingStyle.padStyles {
             TestSupport.expectEqual(
                 TranscriptWords.words(LocalTextFinisher.finish(heard: long, style: style, cleanup: .verbatim)),
@@ -137,10 +143,13 @@ enum WritingStyleTests {
     }
 
     private static func samplesShowEveryLevel() {
+        TestSupport.expectEqual(LocalTranscriptCleaner.clean("Mmm, mide 10 mm."), "Mide 10 mm.")
         for (written, expected) in [
             ("Eh, oye, ven. Mira, eh, esto.\nMmm, vale.", "Oye, ven. Mira, esto.\nVale."),
             ("Está bien, ¿eh? Das ist eh egal.", "Está bien, ¿eh? Das ist eh egal."),
-            ("iPhone nuevo. npm install.", "iPhone nuevo. npm install."),
+            ("Eh, iPhone nuevo. npm install.", "iPhone nuevo. npm install."),
+            ("Mide 10 mm, más o menos.", "Mide 10 mm, más o menos."),
+            ("Hola, eh. Vamos.", "Hola, eh. Vamos."),
         ] {
             TestSupport.expectEqual(LocalTranscriptCleaner.removePunctuatedFillers(written), expected)
         }
