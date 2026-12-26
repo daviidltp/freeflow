@@ -53,6 +53,26 @@ enum LocalCohereTests {
         testTimedJoin()
         await testLiveTranscriber()
         await testLocalEngineCloudFallback()
+        await testDictationReview()
+    }
+
+    /// El repaso con IA mejora el texto si llega a tiempo y es fiel; si no, vale el local.
+    private static func testDictationReview() async {
+        func review(_ text: String, answer: String, delay: Double = 0) async -> String? {
+            let service = PostProcessingService(apiKey: "test", transport: { request in
+                try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                let body = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": answer]]]])
+                return (body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            })
+            return await service.review(text, vocabulary: ["Budky"])?.text
+        }
+        let better = await review("Dame tres, no, cuatro opciones.", answer: "Dame cuatro opciones.")
+        TestSupport.expectEqual(better, "Dame cuatro opciones.")
+        let answered = await review("¿Qué hora es en Japón?", answer: "En Japón son las seis de la tarde, ocho horas más que aquí.")
+        TestSupport.expect(answered == nil, "an answer is not a cleanup")
+        let start = ContinuousClock.now
+        let late = await review("Dame tres, no, cuatro opciones.", answer: "Dame cuatro opciones.", delay: 10)
+        TestSupport.expect(late == nil && ContinuousClock.now - start < .seconds(3), "a slow review must not block")
     }
 
     private static func testLocalTranscriptCleaner() {

@@ -160,6 +160,66 @@ Behavior:
         }
     }
 
+    /// Repaso rápido de un dictado local (ver `DictationReview`), o `nil` si no llega a tiempo, no
+    /// queda cuota o la respuesta no es de fiar.
+    func review(_ text: String, vocabulary: [String]) async -> (text: String, model: String)? {
+        guard !apiKey.isEmpty, URL(string: baseURL)?.host?.lowercased() == "api.groq.com" else { return nil }
+        return await withTaskGroup(of: (text: String, model: String)?.self) { group in
+            group.addTask {
+                for model in DictationReview.models
+                where !(await LLMCooldownManager.shared.isInCooldown(self.cooldownKey(for: model))) {
+                    if let answer = try? await self.reviewAnswer(text, vocabulary: vocabulary, model: model) {
+                        return DictationReview.accepted(answer, for: text).map { ($0, model) }
+                    }
+                    if Task.isCancelled { return nil }
+                }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(DictationReview.timeout(for: text) * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private func reviewAnswer(_ text: String, vocabulary: [String], model: String) async throws -> String {
+        var request = URLRequest(url: URL(string: "\(baseURL)/chat/completions")!)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var payload: [String: Any] = [
+            "model": model, "temperature": 0.0, "messages": DictationReview.messages(for: text, vocabulary: vocabulary),
+        ]
+        payload.merge(ModelConfiguration.nonContentRequestOptions(
+            model: model,
+            temperature: 0,
+            defaultModel: defaultModel,
+            defaultReasoningEffort: defaultModelReasoningEffort,
+            defaultMaxCompletionTokens: postProcessingMaxCompletionTokens,
+            baseURL: baseURL
+        )) { _, new in new }
+        payload["max_completion_tokens"] = DictationReview.maximumTokens(for: text)
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let (data, response) = try await transport(request)
+        guard let http = response as? HTTPURLResponse else { throw PostProcessingError.invalidResponse("No HTTP response") }
+        if http.statusCode == 429 {
+            let cooldown = LLMCooldownManager.rateLimitCooldown(from: http)
+            await LLMCooldownManager.shared.setCooldown(
+                cooldownKey(for: model), retryAfterSeconds: cooldown.seconds, persist: cooldown.isDaily
+            )
+        }
+        guard http.statusCode == 200,
+              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choice = (json["choices"] as? [[String: Any]])?.first,
+              let content = (choice["message"] as? [String: Any])?["content"] as? String else {
+            throw PostProcessingError.requestFailed(http.statusCode, "Review failed")
+        }
+        return ModelConfiguration.stripThinkTags(content)
+    }
+
     /// Translate a raw transcript into the target language without
     /// performing any of the polishing normally applied by the cleanup
     /// pipeline. Preserves original phrasing 1:1 — no filler removal,

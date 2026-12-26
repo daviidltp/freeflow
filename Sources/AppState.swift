@@ -1409,12 +1409,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     selectedText: item.selectedText
                 )
                 let result: (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)
-                if self.transcriptionEngine == .cohere, localFailure == nil, let local = self.finishLocally(
+                if self.transcriptionEngine == .cohere, localFailure == nil, let local = await self.finishLocally(
                     parsedTranscript.transcript.trimmingCharacters(in: .whitespacesAndNewlines),
                     intent: restoredIntent,
                     appName: item.contextAppName,
                     bundleIdentifier: item.contextBundleIdentifier,
-                    windowTitle: item.contextWindowTitle
+                    windowTitle: item.contextWindowTitle,
+                    reviewer: postProcessingService
                 ) {
                     result = local
                 } else {
@@ -2786,14 +2787,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
         ) ? style : nil
     }
 
-    /// Texto final de un dictado de Cohere sin salir del Mac, o `nil` si hace falta el LLM.
+    /// Texto final de un dictado de Cohere, o `nil` si hace falta la limpieza completa del LLM. No
+    /// sale del Mac salvo que esté encendido el repaso con IA.
     private func finishLocally(
         _ transcript: String,
         intent: SessionIntent,
         appName: String?,
         bundleIdentifier: String?,
-        windowTitle: String?
-    ) -> (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)? {
+        windowTitle: String?,
+        reviewer: PostProcessingService
+    ) async -> (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)? {
         guard !preserveExactWording,
               case .dictation = intent,
               !transcript.isEmpty,
@@ -2801,14 +2804,17 @@ final class AppState: ObservableObject, @unchecked Sendable {
               let style = localWritingStyle(
                   appName: appName, bundleIdentifier: bundleIdentifier, windowTitle: windowTitle
               ) else { return nil }
+        let vocabulary = VocabularyMatcher.parseTerms(from: customVocabulary)
+        let local = LocalTextFinisher.applySpokenBreaks(VocabularyReplacements.applyStored(transcript))
+        var reviewed: (text: String, model: String)?
+        if DictationReview.isEnabled, local.split(whereSeparator: \.isWhitespace).count >= DictationReview.minimumWords {
+            reviewed = await reviewer.review(local, vocabulary: vocabulary)
+        }
         return (
-            LocalTextFinisher.finish(
-                VocabularyReplacements.applyStored(transcript),
-                style: style,
-                vocabulary: VocabularyMatcher.parseTerms(from: customVocabulary)
-            ),
+            LocalTextFinisher.finish(reviewed?.text ?? local, style: style, vocabulary: vocabulary),
             .postProcessingSucceeded,
-            "Model: local-clean\n\n[LocalClean]\nCohere Transcribe 2 local transcript cleaned on-device without LLM call."
+            reviewed.map { "Model: \($0.model)\n\n[Repaso con IA]\n\(local)" }
+                ?? "Model: local-clean\n\n[LocalClean]\nCohere Transcribe 2 local transcript cleaned on-device without LLM call."
         )
     }
 
@@ -3244,12 +3250,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         return true
                     }()
 
-                    if usedCohereLocal, let local = self.finishLocally(
+                    if usedCohereLocal, let local = await self.finishLocally(
                         trimmedParsedTranscript,
                         intent: sessionIntent,
                         appName: appContext.appName,
                         bundleIdentifier: appContext.bundleIdentifier,
-                        windowTitle: appContext.windowTitle
+                        windowTitle: appContext.windowTitle,
+                        reviewer: postProcessingService
                     ) {
                         assistCleanup.cancel()
                         assisted = false

@@ -754,6 +754,7 @@ struct DebugSettingsView: View {
 // MARK: - General Settings
 
 struct GeneralSettingsView: View {
+    @AppStorage(DictationReview.storageKey) private var isDictationReviewEnabled = false
     @EnvironmentObject var appState: AppState
     @Environment(\.openURL) private var openURL
     @AppStorage("show_menu_bar_icon") private var showMenuBarIcon = true
@@ -1053,6 +1054,15 @@ struct GeneralSettingsView: View {
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
+            }
+            if appState.transcriptionEngine == .cohere {
+                SettingsRowDivider()
+                SettingsRow("Repaso con Groq", icon: "checkmark.bubble", detail: "Afina nombres y correcciones. Envía el texto, nunca tu voz.") {
+                    Toggle("", isOn: $isDictationReviewEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .disabled(appState.preserveExactWording)
+                }
             }
             SettingsRowDivider()
             SettingsRow("Iniciar al iniciar sesión", icon: "power") {
