@@ -9,7 +9,7 @@ enum DictationFormat {
         return (1...100).map { formatter.string(from: NSNumber(value: $0)) ?? String($0) }
     }()
     private static let marker = try! NSRegularExpression(
-        pattern: #"(?i)(?:^|[,;:.]\h+(?:y\h+)?|\h+y\h+)("# + numbers.joined(separator: "|") + #"|[1-9]\d*)([,.:)])\h+"#
+        pattern: #"(?i)(?:^|(?:[,;:]|(?<=[.!?]))\s+(?:y\h+)?|\n\s*|\h+y\h+)("# + numbers.joined(separator: "|") + #"|[1-9]\d*)([,.:)])\h+"#
     )
     private static let heading = try! NSRegularExpression(
         pattern: #"(?i)^(?:lista\b|pasos\b|tareas\b|pendientes\b|puntos\b|.{1,60}\b(?:cosas|motivos|pasos|tareas|puntos)$)"#
@@ -94,14 +94,21 @@ enum DictationFormat {
     }
 
     static func numberedList(_ input: String) -> String {
-        guard !input.contains("\n") else { return input }
         let matches = marker.matches(in: input, range: NSRange(input.startIndex..., in: input))
         guard matches.count >= 2, let first = matches.first else { return input }
         let source = input as NSString
         let title = source.substring(to: first.range.location).trimmingCharacters(in: .whitespaces)
         let announced = heading.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)) != nil
-        guard title.isEmpty || announced || source.substring(with: first.range).hasPrefix(":") else { return input }
-        var lines = title.isEmpty ? [] : [title + ":"]
+        let separator = source.substring(with: first.range)
+        let sentence = title.last.map { ".?!".contains($0) } ?? false
+        let separateIntro = sentence || separator.hasPrefix("\n")
+        // Una introducción libre exige una secuencia inequívoca o una señal de enumeración.
+        let explicit = title.range(of: #"(?i)\b(?:enumero|enumerando|enumerar|siguientes)\b"#,
+                                   options: .regularExpression) != nil
+        guard title.isEmpty || announced || separator.hasPrefix(":") ||
+              (separateIntro && (explicit || matches.count >= 3)) else { return input }
+        if listMarkers(input).count == matches.count { return input }
+        var lines = title.isEmpty ? [] : [title + (separateIntro ? "\n" : ":")]
         for (index, match) in matches.enumerated() {
             let token = source.substring(with: match.range(at: 1)).lowercased()
             let number = Int(token) ?? numbers.firstIndex(of: token).map { $0 + 1 }
@@ -109,8 +116,13 @@ enum DictationFormat {
             guard number == index + 1 else { return input }
             let start = NSMaxRange(match.range)
             let end = index + 1 < matches.count ? matches[index + 1].range.location : source.length
-            let item = source.substring(with: NSRange(location: start, length: end - start))
+            var item = source.substring(with: NSRange(location: start, length: end - start))
                 .trimmingCharacters(in: .whitespaces)
+            if index == matches.count - 1,
+               let transition = item.range(of: #"(?<=[.!?])\h+(?=(?:Por otra parte|Por otro lado|Cambiando de tema)\b)"#,
+                                           options: .regularExpression) {
+                item.replaceSubrange(transition, with: "\n\n")
+            }
             guard let initial = item.first, !initial.isNumber else { return input }
             lines.append("\(index + 1). " + initial.uppercased() + item.dropFirst())
         }
