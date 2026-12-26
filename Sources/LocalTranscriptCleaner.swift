@@ -167,11 +167,13 @@ enum SpokenCorrections {
 
     private static let rules: [(NSRegularExpression, String)] = [
         // "la práctica seis, perdón, la práctica siete": se repite también el nombre.
-        (#"\b((?:\#(opener)) (?!\#(article)\b)\#(word))\#(rest)(?:[,.]|\.{3}|…) \#(marker),? (?=\1 )"#, ""),
+        (#"\b((?:\#(opener)) (?!\#(article)\b)\#(word))\#(rest)(?:,|\.{3}|…) \#(marker),? (?=\1 )"#, ""),
+        // Lo mismo en dos frases, si la segunda no dice nada más: "...la práctica seis. Perdón, la práctica siete."
+        (#"\b((?:\#(opener)) (?!\#(article)\b)\#(word))\#(rest)\. \#(marker),? (?=\1 \#(word)(?:[.,;:?!]|$))"#, ""),
         // "el martes, no, el jueves": una palabra por otra, y ahí acaba la frase.
         (#"(?<=[\p{L}\p{N}] )(\#(opener)) (?!\#(article)\b)\#(word), (?:no|perd[oó]n|no,? perd[oó]n), (?=\1 \#(word)(?:[.,;:?!]|$))"#, ""),
-        // "a la que se corrige, a la que se escribe, perdón".
-        (#"\b(\#(word) \#(word) \#(word))\#(rest), (?:o sea, )?(\1\#(rest)), \#(marker)(?=[.,;:?!]|$)"#, "$2"),
+        // "a la que se corrige, a la que se escribe, perdón"; no "no te he visto, no te he escrito, perdón".
+        (#"\b(?=(?:\#(opener)) )(\#(word) \#(word) \#(word))\#(rest), (?:o sea, )?(\1\#(rest)), \#(marker)(?=[.,;:?!]|$)"#, "$2"),
         // "la velocidad de... Bueno, a la que": arranque en falso.
         (#"\b(?:de|a|en|con|por|para)(?:\.{3}|…) (?:bueno|o sea),? (?=(?:al|del|(?:a|de|en|con|por|para) \#(article)) que )"#, ""),
     ].map { (try! NSRegularExpression(pattern: $0.0, options: .caseInsensitive), $0.1) }

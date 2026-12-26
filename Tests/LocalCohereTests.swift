@@ -98,7 +98,7 @@ enum LocalCohereTests {
         for sentence in [
             "Me gusta la verde, no la azul.", "El de ayer, no, el de hoy sí.",
             "Te llamo por la tarde. Perdón, por la mañana no puedo.", "Me vale el lunes, no, el martes no puedo.",
-            "No he podido ir, no he tenido tiempo, perdón.", "Depende de... Bueno, a mí me da igual.",
+            "No te he llamado, no te he escrito, perdón.", "Te mando el enlace ahora. Perdón, el enlace no funciona.", "Depende de... Bueno, a mí me da igual.",
         ] {
             TestSupport.expectEqual(LocalTranscriptCleaner.clean(sentence), sentence)
         }
