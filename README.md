@@ -28,18 +28,18 @@ FreeFlow is a free Mac dictation app inspired by [Wispr Flow](https://wisprflow.
 
 ## Instalación
 
-Elige tu sistema. Son dos apps distintas con las mismas funciones: la de Mac se compila en tu Mac y la de Windows se descarga como instalador.
+Elige tu sistema. Son dos apps distintas con las mismas funciones: la de Mac se descarga como `.dmg` (o se compila) y la de Windows como instalador.
 
 - [Instalar en macOS](#instalar-en-macos)
 - [Instalar en Windows](#instalar-en-windows)
 
 ## Instalar en macOS
 
-Esta versión no está firmada ni notarizada por Apple (no hay cuenta de pago detrás), así que **no hay un `.dmg` que descargar**: la compilas en tu Mac con un solo comando y macOS no la bloquea.
+Descarga `FreeFlow.dmg` de la última versión `v…` en [Releases](https://github.com/daviidltp/freeflow/releases), ábrelo y arrastra FreeFlow a Aplicaciones. Está firmada y notarizada por Apple. Si prefieres compilarla tú, sigue los pasos de abajo.
 
 **Qué diferencia a este fork del original:** el vocabulario personalizado se envía también a Whisper y se aplican reemplazos fijos tras la limpieza, se restaura la capitalización de los términos cuando Whisper los grita en mayúsculas, hay icono en blanco y negro y las actualizaciones apuntan a este repo.
 
-### Requisitos
+### Requisitos para compilarla
 
 - Un Mac con macOS 13 o superior.
 - Las herramientas de línea de comandos de Apple. Si no las tienes: `xcode-select --install`.
