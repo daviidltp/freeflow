@@ -27,8 +27,8 @@ enum LocalTextFinisher {
         return apply(style, to: text, vocabulary: vocabulary)
     }
 
-    /// Texto final sin IA para el punto elegido en el panel de Estilo, a partir de lo que ha oído
-    /// el modelo de voz. También saca los ejemplos del panel.
+    /// Texto sin IA para un punto del panel de Estilo, para sus ejemplos. Los dictados siguen los
+    /// mismos pasos en `AppState.finishHeard`, con el diccionario en medio.
     static func finish(
         heard: String,
         style: WritingStyle,
