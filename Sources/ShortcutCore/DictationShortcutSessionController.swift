@@ -70,7 +70,8 @@ final class DictationShortcutSessionController {
 
     func beginManual(mode: RecordingTriggerMode) {
         activeMode = mode
-        toggleStopArmed = false
+        // A mouse start has no keyboard release to arm the first stop.
+        toggleStopArmed = mode == .toggle
     }
 
     func forceToggleMode() {

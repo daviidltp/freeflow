@@ -41,7 +41,9 @@ Descarga `FreeFlow.dmg` de la última versión `v…` en [Releases](https://gith
 
 ### Recuperar un dictado y usar el ratón en Mac
 
-Al cancelar con Escape o con la cruz, FreeFlow guarda el audio disponible en el historial local, limitado a 20 entradas. Pulsa **Recuperar** en el aviso o en Inicio para transcribirlo con los servicios configurados y copiar el texto al portapapeles. No se pega automáticamente. Para borrar el audio, elimina la entrada en Inicio.
+En manos libres, pasa el ratón por la isla para ver el atajo de terminar. Pulsa ✓ para terminar y pegar o × para cancelar. Si cancelas un dictado con la cruz, tienes cinco segundos para pulsar **Deshacer**. FreeFlow lo transcribe y solo lo pega si puede comprobar que el campo original sigue enfocado y sin cambios.
+
+Al cancelar con Escape o con la cruz, FreeFlow guarda el audio disponible en el historial local, limitado a 20 entradas. Pulsa **Recuperar** en el aviso de Escape o en Inicio para transcribirlo con los servicios configurados y copiar el texto sin pegarlo. Para borrar el audio, elimina la entrada en Inicio.
 
 En **Ajustes → Atajos → Dictar con el ratón**, elige el botón central o uno lateral. Un clic inicia el dictado y otro lo termina. El botón elegido pierde su función habitual mientras FreeFlow atiende el atajo. Elige **Desactivado** para restaurarla.
 

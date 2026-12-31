@@ -19,6 +19,12 @@ struct AppTextInsertionTarget {
         _ = attribute(from: AXUIElementCreateApplication(processIdentifier), name: kAXRoleAttribute)
     }
 
+    /// Track identity alone until the user actually cancels via the island.
+    static func focusedElement() -> AXUIElement? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
+        return accessibilityElement(from: AXUIElementCreateApplication(pid), attribute: kAXFocusedUIElementAttribute)
+    }
+
     /// Captures element identity; excludes known secure controls and limits text/range reads by role.
     static func capture(from app: AXUIElement, processIdentifier: pid_t) -> Self? {
         guard let element = accessibilityElement(from: app, attribute: kAXFocusedUIElementAttribute),

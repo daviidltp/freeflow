@@ -568,6 +568,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var isRecording = false {
         didSet {
             guard oldValue != isRecording else { return }
+            if !isRecording { recordingElement = nil }
             AppState.writeRecordingStateFlag(isRecording)
         }
     }
@@ -851,7 +852,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
         overlayManager.onCancelButtonPressed = { [weak self] in
             DispatchQueue.main.async {
-                self?.cancelShortcutSession()
+                self?.cancelShortcutSession(fromIsland: true)
             }
         }
         overlayManager.onIdleDictatePressed = { [weak self] in
@@ -860,10 +861,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
             }
         }
         overlayManager.idleShortcutLabel = { [weak self] in
-            self?.holdShortcut.displayName ?? "fn"
+            guard let shortcut = self?.holdShortcut, !shortcut.isDisabled else { return "" }
+            return ShortcutNames.spanish(shortcut.displayName)
         }
         overlayManager.stopShortcutLabel = { [weak self] mode in
-            ShortcutNames.spanish((mode == .toggle ? self?.toggleShortcut : self?.holdShortcut)?.displayName ?? "Fn")
+            guard let shortcut = mode == .toggle ? self?.toggleShortcut : self?.holdShortcut,
+                  !shortcut.isDisabled else { return "" }
+            return ShortcutNames.spanish(shortcut.displayName)
         }
         overlayManager.onUpdateOverlayPressed = { [weak self] in
             DispatchQueue.main.async {
@@ -1301,16 +1305,47 @@ final class AppState: ObservableObject, @unchecked Sendable {
         recoveryNotice.show(text) { [weak self] in self?.openRecoveryHistory() }
     }
 
-    private func saveCancellation(_ url: URL) {
+    // Only the short-lived Undo action can insert. History never holds an AX target.
+    private struct IslandUndo {
+        let target: AppTextInsertionTarget?
+    }
+
+    private var recordingElement: AXUIElement?
+
+    private func focusedDictationTarget() -> AppTextInsertionTarget? {
+        guard let recordingElement, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let target = AppTextInsertionTarget.capture(from: AXUIElementCreateApplication(pid), processIdentifier: pid),
+              CFEqual(recordingElement, target.element) else { return nil }
+        return target
+    }
+
+    private func pasteRecoveredDictation(_ text: String, into target: AppTextInsertionTarget) {
+        guard textInsertionTargetID == target.identifier else { return }
+        lastTranscript = text
+        performAfterShortcutReleased { [weak self] in
+            guard let self, self.textInsertionTargetID == target.identifier else { return }
+            var restore: PendingClipboardRestore?
+            let pasted = target.pasteIfUnchanged(
+                restoringSelection: false,
+                isCurrent: { self.textInsertionTargetID == target.identifier },
+                preparePaste: { restore = self.writeTranscriptToPasteboard(text) },
+                paste: { self.pasteAtCursor(processIdentifier: target.processIdentifier) }
+            )
+            self.restoreClipboardIfNeeded(restore)
+            if !pasted { self.recoveryMessage("Texto recuperado en el historial") }
+        }
+    }
+
+    private func saveCancellation(_ url: URL, undo: IslandUndo? = nil) {
         guard let saved = Self.saveAudioFile(from: url) else {
             recoveryMessage("No se pudo guardar el audio")
             return
         }
         if FileManager.default.fileExists(atPath: url.path) { try? FileManager.default.removeItem(at: url) }
-        saveCancellation(named: saved.fileName)
+        saveCancellation(named: saved.fileName, undo: undo)
     }
 
-    private func saveCancellation(named name: String) {
+    private func saveCancellation(named name: String, undo: IslandUndo? = nil) {
         let item = PipelineHistoryItem.cancelled(audioFileName: name)
         do {
             let removed = try pipelineHistoryStore.append(item, maxCount: maxPipelineHistoryCount)
@@ -1322,6 +1357,18 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 return
             }
             guard !isRecording, !isTranscribing else { return }
+            if let undo, let frame = overlayManager.undoFrame(size: RecoveryNotice.undoSize) {
+                recoveryNotice.showUndo(at: frame) { [weak self] in
+                    guard let self, !self.isRecording, !self.isTranscribing else { return }
+                    self.textInsertionTargetID = undo.target?.identifier
+                    self.retryTranscription(item: item, undoTarget: undo.target)
+                    if self.retryingItemIDs.contains(item.id),
+                       let progressFrame = self.overlayManager.undoFrame(size: RecoveryNotice.progressSize) {
+                        self.recoveryNotice.showProgress(at: progressFrame, itemID: item.id)
+                    }
+                }
+                return
+            }
             recoveryNotice.show("Dictado cancelado", recover: { [weak self] in
                 self?.retryTranscription(item: item)
             }, history: { [weak self] in self?.openRecoveryHistory() })
@@ -1333,7 +1380,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    func retryTranscription(item: PipelineHistoryItem) {
+    func retryTranscription(item: PipelineHistoryItem, undoTarget: AppTextInsertionTarget? = nil) {
         guard let audioFileName = item.audioFileName,
               pipelineHistory.contains(where: { $0.id == item.id }) else { return }
         if item.canRecoverCancellation { recoveryNotice.dismiss() }
@@ -1469,6 +1516,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 await MainActor.run {
+                    self.recoveryNotice.endProgress(itemID: item.id)
                     guard self.pipelineHistory.contains(where: { $0.id == item.id }) else {
                         retryingItemIDs.remove(item.id)
                         return
@@ -1501,6 +1549,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         pipelineHistory = pipelineHistoryStore.loadAllHistory()
                         let trimmedRetryTranscript = finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !trimmedRetryTranscript.isEmpty {
+                            if let target = undoTarget {
+                                self.pasteRecoveredDictation(trimmedRetryTranscript, into: target)
+                                retryingItemIDs.remove(item.id)
+                                return
+                            }
                             lastTranscript = trimmedRetryTranscript
                             NSPasteboard.general.clearContents()
                             let copied = NSPasteboard.general.setString(trimmedRetryTranscript, forType: .string)
@@ -1516,6 +1569,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 }
             } catch {
                 await MainActor.run {
+                    self.recoveryNotice.endProgress(itemID: item.id)
                     let updatedItem = PipelineHistoryItem(
                         intent: item.intent,
                         selectedText: item.selectedText,
@@ -1902,11 +1956,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
             }
         }
         hotkeyManager.onMouseButton = { [weak self] number, modified in
-            guard let self, self.mouseButton.matches(number, modified: modified),
-                  !self.isTranscribing, self.pendingShortcutStartMode == nil,
-                  self.activeRecordingTriggerMode == nil || (self.isRecording && self.activeRecordingTriggerMode == .toggle)
-            else { return false }
-            DispatchQueue.main.async { [weak self] in self?.toggleRecording() }
+            guard let self, self.mouseButton.matches(number, modified: modified) else { return false }
+            // Never leak the assigned button to the browser, even while busy.
+            if self.canToggleWithMouse {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.canToggleWithMouse else { return }
+                    self.toggleRecording()
+                }
+            }
             return true
         }
         hotkeyManager.onEscapeKeyPressed = { [weak self] in
@@ -2046,6 +2103,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
+    private var canToggleWithMouse: Bool {
+        !isTranscribing && pendingShortcutStartMode == nil &&
+            (activeRecordingTriggerMode == nil || (isRecording && activeRecordingTriggerMode == .toggle))
+    }
+
     func toggleRecording() {
         os_log(.info, log: recordingLog, "toggleRecording() called, isRecording=%{public}d", isRecording)
         cancelPendingShortcutStart()
@@ -2062,9 +2124,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
         stopAndTranscribe()
     }
 
-    private func cancelShortcutSession() {
+    private func cancelShortcutSession(fromIsland: Bool = false) {
         guard pendingShortcutStartMode != nil || activeRecordingTriggerMode != nil else { return }
 
+        let undo: IslandUndo?
+        if fromIsland, !currentSessionIntent.isCommandMode {
+            undo = IslandUndo(target: activeTextInsertionTarget ?? focusedDictationTarget())
+        } else {
+            undo = nil
+        }
         textInsertionTargetID = nil
         cancelPendingShortcutStart()
         shortcutSessionController.reset()
@@ -2087,7 +2155,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         tearDownRealtimeService()
         recordingCaptureStartedAt = nil
         audioRecorder.cancelRecording { [weak self] url in
-            if let url { self?.saveCancellation(url) }
+            if let url { self?.saveCancellation(url, undo: undo) }
         }
         restoreAudioInterruptionIfNeeded()
         endCriticalDictationActivity()
@@ -2484,6 +2552,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private func beginRecording(triggerMode: RecordingTriggerMode) {
         os_log(.info, log: recordingLog, "beginRecording() entered")
         recoveryNotice.dismiss()
+        if activeTextInsertionTarget == nil && !currentSessionIntent.isCommandMode {
+            recordingElement = AppTextInsertionTarget.focusedElement()
+        }
         beginCriticalDictationActivity()
         clearPendingOverlayDismissToken()
         errorMessage = nil
