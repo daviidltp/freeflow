@@ -5,6 +5,7 @@ import Foundation
 enum AppTextInsertionDispatchTests {
     static func run() {
         testAccessibilityPreparationRequiresEnabledMonitoringAndPermission()
+        testUndoFallback()
         testFocusedEditsRejectWithoutClipboardOrInput()
         testEditsAfterFocusReturnsReject()
         testFocusedSelectionChangeRejectsBeforeClipboard()
@@ -27,6 +28,27 @@ enum AppTextInsertionDispatchTests {
         testInputDuringPasteBlocksDeferredFocusRestoration()
         testDeferredRestorationPreservesLaterChanges()
         testDisabledOriginalFieldUsesCurrentFieldPaste()
+    }
+
+    private static func testUndoFallback() {
+        enum Change { case none, unreadable, edited, focusLost, newSession }
+        for change in [Change.none, .unreadable, .edited, .focusLost, .newSession] {
+            let fixture = makeFixture(focused: true, captureText: change != .unreadable)
+            let state = fixture.state
+            state.preserveClipboard = true
+            if change == .edited { fixture.target.value = "changed" }
+            state.afterClipboardWrite = {
+                if change == .focusLost { TestAX.frontmostApplication = fixture.previousApplication }
+                if change == .newSession { state.textInsertionTargetID = UUID() }
+            }
+            state.testUndo("dictation", target: fixture.target)
+            TestDispatchQueue.runAll()
+            state.afterClipboardWrite = nil
+            let fallback = change != .none && change != .newSession
+            TestSupport.expectEqual(state.recoveredCopy, fallback ? "dictation" : nil)
+            TestSupport.expectEqual(state.clipboardRestoreCount, fallback ? 0 : 1)
+            TestSupport.expectEqual(state.pasteCalls.count, change == .none ? 1 : 0)
+        }
     }
 
     private static func testAccessibilityPreparationRequiresEnabledMonitoringAndPermission() {
@@ -508,6 +530,9 @@ final class TestInsertionState {
     var statusText = ""
     var preserveClipboard = false
     var keepDictationInClipboardHistory = false
+    var lastTranscript = ""
+    var recoveredCopy: String?
+    func copyRecoveredDictation(_ text: String) { recoveredCopy = text }
     var clipboardWriteCount = 0
     var clipboardRestoreCount = 0
     var pasteCalls: [pid_t?] = []

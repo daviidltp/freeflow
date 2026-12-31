@@ -554,3 +554,20 @@ struct ShortcutBinding: Codable, Hashable, Identifiable, Equatable {
         (.function, "Fn 🌐", [(63, "Fn 🌐")])
     ]
 }
+
+enum DictationMouseButton: Int, CaseIterable {
+    case disabled = 0, middle = 2, back = 3, forward = 4
+
+    var title: String {
+        switch self {
+        case .disabled: return "Desactivado"
+        case .middle: return "Central"
+        case .back: return "Lateral 1"
+        case .forward: return "Lateral 2"
+        }
+    }
+
+    func matches(_ number: Int, modified: Bool) -> Bool {
+        self != .disabled && !modified && number == rawValue
+    }
+}

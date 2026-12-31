@@ -8,6 +8,9 @@ final class HotkeyManager {
     )
     private var inputState = ShortcutInputState()
 
+    var onMouseButton: ((Int, Bool) -> Bool)? {
+        didSet { backend.onMouseButton = onMouseButton }
+    }
     var onShortcutEvent: ((ShortcutEvent) -> Void)?
     var onEscapeKeyPressed: (() -> Bool)?
 

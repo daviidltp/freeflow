@@ -15,6 +15,7 @@ struct FreeFlowTests {
         DictationStatsTests.run()
         WritingStyleTests.run()
         OriginalFieldInsertionPreferenceTests.run()
+        RecoveryTests.run()
         ShortcutCoreTests.run()
         SemanticVersionTests.run()
         LLMCooldownManagerTests.run()

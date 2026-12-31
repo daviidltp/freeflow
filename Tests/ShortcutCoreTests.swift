@@ -336,6 +336,8 @@ enum ShortcutCoreTests {
         TestSupport.expectEqual(controller.handle(event: .holdDeactivated, isTranscribing: false), nil)
         TestSupport.expectEqual(controller.activeMode, .toggle)
         TestSupport.expectEqual(controller.handle(event: .copyAgainTriggered, isTranscribing: false), nil)
+        controller.beginManual(mode: .toggle)
+        TestSupport.expectEqual(controller.handle(event: .toggleActivated, isTranscribing: false), .stop)
         controller.beginManual(mode: .hold)
         TestSupport.expectEqual(controller.activeMode, .hold)
         controller.forceToggleMode()

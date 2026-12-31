@@ -75,3 +75,16 @@ struct PipelineHistoryItem: Identifiable, Codable {
         self.contextWindowTitle = contextWindowTitle
     }
 }
+
+extension PipelineHistoryItem {
+    static func cancelled(audioFileName: String) -> Self {
+        Self(timestamp: Date(), rawTranscript: "", postProcessedTranscript: "",
+             postProcessingPrompt: nil, contextSummary: "", contextScreenshotDataURL: nil,
+             contextScreenshotStatus: "Not captured", postProcessingStatus: "Cancelled",
+             debugStatus: "Cancelled", customVocabulary: "", audioFileName: audioFileName)
+    }
+
+    var canRecoverCancellation: Bool {
+        audioFileName != nil && debugStatus == "Cancelled"
+    }
+}

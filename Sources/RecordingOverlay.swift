@@ -1,9 +1,21 @@
 import SwiftUI
 import AppKit
 
+/// Accept the very first click while the editor remains the foreground app.
+final class IslandHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 // MARK: - State
 
+enum RecordingHover {
+    case cancel, center, finish
+}
+
 final class RecordingOverlayState: ObservableObject {
+    @Published var recoveryHover = false
+    @Published var folding = false
+    @Published var recovery: RecoveryNotice?
     @Published var phase: OverlayPhase = .idle
     @Published var recordingStartedAt: ContinuousClock.Instant?
     @Published var showsRecordingTimer = RecordingTimerPreference.defaultEnabled
@@ -15,6 +27,8 @@ final class RecordingOverlayState: ObservableObject {
     @Published var updateVersion: String = ""
     @Published var errorMessage: String?
     @Published var toastID: UUID?
+    @Published var recordingHover: RecordingHover?
+    var showsControls: Bool { phase == .recording && recordingTriggerMode == .toggle }
     @Published var idleHover = false
     @Published var isDragging = false
     @Published var anchor: IslandAnchor = .bottom
@@ -36,6 +50,7 @@ enum OverlayPhase {
     case initializing
     case recording
     case transcribing
+    case recovery
     case feedback
     case updateAvailable
 }
@@ -60,6 +75,8 @@ enum WisprIsland {
     static let barCount = 10
     static let barWidth: CGFloat = 2
     static let barSpacing: CGFloat = 2
+    static let waveformWidth = CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * barSpacing
+    static let controlInset: CGFloat = 5
     static let maxBarHeight: CGFloat = 12
     static let minBarHeight: CGFloat = 2
     static let bottomMargin: CGFloat = 10
@@ -126,10 +143,10 @@ final class RecordingOverlayManager {
     /// "mantener" deja pasar los clics.
     private var panelAcceptsMouse: Bool {
         switch overlayState.phase {
+        case .recovery: return !overlayState.folding && overlayState.recovery?.processingItem == nil
         case .idle, .updateAvailable: return true
         case .recording:
-            // Solo la onda grande tiene botones; las demás dejan pasar los clics.
-            return overlayState.recordingTriggerMode == .toggle && IslandChipStyle.current == .waves
+            return overlayState.showsControls
         default: return false
         }
     }
@@ -381,9 +398,10 @@ final class RecordingOverlayManager {
             onUpdateOverlayPressed: { [weak self] in self?.onUpdateOverlayPressed?() },
             onIdlePress: { [weak self] in self?.onIdleDictatePressed?() },
             onDragChanged: { [weak self] in self?.idleDragChanged() },
-            onDragEnded: { [weak self] in self?.idleDragEnded() }
+            onDragEnded: { [weak self] in self?.idleDragEnded() },
+            closeRecovery: { [weak self] in self?.dismissRecovery() }
         )
-        let hosting = NSHostingView(rootView: root)
+        let hosting = IslandHostingView(rootView: root)
         // El panel tiene tamaño fijo: sin esto, SwiftUI recalcula el tamaño mínimo de la ventana
         // en cada ciclo de dibujo.
         hosting.sizingOptions = []
@@ -402,6 +420,7 @@ final class RecordingOverlayManager {
     }
 
     private func showOverlayPanel(animated: Bool) {
+        if overlayState.phase != .recovery { overlayState.recovery = nil }
         if panel == nil {
             let created = makePanel()
             panel = created
@@ -446,6 +465,7 @@ final class RecordingOverlayManager {
         overlayState.recordingStartedAt = nil
         overlayState.isCommandMode = false
         overlayState.updateVersion = ""
+        overlayState.recovery = nil
         overlayState.phase = .idle
         overlayState.idleHover = false
         if IdleIslandPreference.isEnabled {
@@ -460,7 +480,7 @@ final class RecordingOverlayManager {
     /// Medidas del escenario transparente donde vive la isla. Tiene tamaño fijo por anclaje:
     /// la forma se anima dentro de él, así el panel nunca cambia de tamaño mientras se abre o cierra.
     private func stageSize(for anchor: IslandAnchor) -> CGSize {
-        anchor.isVertical ? CGSize(width: 480, height: 300) : CGSize(width: 480, height: 160)
+        anchor.isVertical ? CGSize(width: 480, height: 300) : CGSize(width: 480, height: 180)
     }
 
     private func stageFrame(on screen: NSScreen) -> NSRect {
@@ -488,6 +508,11 @@ final class RecordingOverlayManager {
     private func shapeSize() -> CGSize {
         let anchor = IslandAnchor.current
         switch overlayState.phase {
+        case .recovery:
+            if overlayState.folding {
+                return anchor.isVertical ? CGSize(width: 8, height: 40) : CGSize(width: 40, height: 8)
+            }
+            return overlayState.recovery?.size ?? .zero
         case .idle:
             if overlayState.isDragging { return CGSize(width: 44, height: 28) }
             if overlayState.idleHover { return anchor.isVertical ? CGSize(width: 30, height: 50) : CGSize(width: 50, height: 30) }
@@ -499,10 +524,11 @@ final class RecordingOverlayManager {
         default:
             // En los laterales la isla se pone en vertical (salvo avisos con texto, que no caben).
             let isTextPhase = overlayState.phase == .feedback || overlayState.phase == .updateAvailable
+            let width = overlayWidth + (overlayState.showsControls ? 52 : 0)
             if anchor.isVertical && !isTextPhase {
-                return CGSize(width: overlayHeight, height: overlayWidth)
+                return CGSize(width: overlayHeight, height: width)
             }
-            return CGSize(width: overlayWidth, height: overlayHeight)
+            return CGSize(width: width, height: overlayHeight)
         }
     }
 
@@ -521,6 +547,45 @@ final class RecordingOverlayManager {
             return NSRect(x: stage.minX, y: stage.midY - shape.height / 2, width: shape.width, height: shape.height)
         case .right:
             return NSRect(x: stage.maxX - shape.width, y: stage.midY - shape.height / 2, width: shape.width, height: shape.height)
+        }
+    }
+
+    func showRecovery(_ title: String, recover: (() -> Void)? = nil, history: @escaping () -> Void) {
+        presentRecovery(RecoveryNotice(title: title, action: recover, history: history))
+    }
+
+    func showUndo(_ undo: @escaping () -> Void) {
+        presentRecovery(RecoveryNotice(title: "Dictado cancelado", action: undo))
+    }
+
+    func showRecoveryProgress(itemID: UUID) {
+        presentRecovery(RecoveryNotice(title: "", processingItem: itemID))
+    }
+
+    func endProgress(itemID: UUID) {
+        if overlayState.recovery?.processingItem == itemID { dismissRecovery() }
+    }
+
+    func dismissRecovery() {
+        guard overlayState.phase == .recovery else { return }
+        dismissAll()
+    }
+
+    private func presentRecovery(_ notice: RecoveryNotice) {
+        cancelFinishing()
+        overlayState.recoveryHover = false
+        overlayState.folding = notice.compact && overlayState.phase == .recording
+        overlayState.recovery = notice
+        overlayState.phase = .recovery
+        overlayState.idleHover = false
+        showOverlayPanel(animated: true)
+        let id = notice.id
+        if overlayState.folding {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak self] in
+                guard let self, self.overlayState.recovery?.id == id else { return }
+                self.overlayState.folding = false
+                self.applyLayout(animated: true)
+            }
         }
     }
 
@@ -546,8 +611,26 @@ final class RecordingOverlayManager {
         guard let panel, let screen = targetScreen else { return }
         let ignores: Bool
         if panelAcceptsMouse {
-            let rect = shapeScreenRect(stage: stageFrame(on: screen), shape: shapeSize()).insetBy(dx: -8, dy: -8)
-            ignores = !rect.contains(NSEvent.mouseLocation)
+            let rect = shapeScreenRect(stage: stageFrame(on: screen), shape: shapeSize())
+            let point = NSEvent.mouseLocation
+            var hitRect = rect.insetBy(dx: -8, dy: -8)
+            if overlayState.phase == .recovery, overlayState.recovery?.compact == true {
+                if overlayState.recoveryHover {
+                    let dx: CGFloat = overlayState.anchor == .right ? -40 : 40
+                    hitRect = hitRect.union(hitRect.offsetBy(dx: dx, dy: 0))
+                }
+                let inside = hitRect.contains(point)
+                if overlayState.recoveryHover != inside { overlayState.recoveryHover = inside }
+            }
+            ignores = !hitRect.contains(point)
+            var hover: RecordingHover?
+            if overlayState.showsControls, IslandChipStyle.current != .waves, rect.contains(point) {
+                let vertical = overlayState.anchor.isVertical
+                let offset = vertical ? rect.maxY - point.y : point.x - rect.minX
+                let length = vertical ? rect.height : rect.width
+                hover = offset < 26 ? .cancel : (offset > length - 26 ? .finish : .center)
+            }
+            if overlayState.recordingHover != hover { overlayState.recordingHover = hover }
         } else {
             ignores = true
         }
@@ -570,6 +653,7 @@ final class RecordingOverlayManager {
         }
 
         switch overlayState.phase {
+        case .recovery: return overlayState.recovery?.size.width ?? 0
         case .feedback:
             guard let msg = overlayState.errorMessage, !msg.isEmpty else { return 64 }
             // ~6.8 pt por carácter más 56 pt de icono y márgenes, entre 180 y 460 pt.
@@ -593,8 +677,10 @@ final class RecordingOverlayManager {
                 if overlayState.showsRecordingTimer && overlayState.isCommandMode { width += 8 }
                 return width
             }
-            // Estilo clásico: solo la onda, igual al mantener la tecla que en manos libres.
-            var width: CGFloat = 73
+            // Ancho del contenido central sin los controles.
+            var width: CGFloat = overlayState.showsControls
+                ? WisprIsland.waveformWidth + 2 * WisprIsland.controlInset
+                : 73
             if overlayState.phase == .recording {
                 if overlayState.showsRecordingTimer { width += 38 }
                 if overlayState.isCommandMode { width += 20 }
@@ -655,6 +741,7 @@ final class RecordingOverlayManager {
             hoverExitWork?.cancel()
             hoverExitWork = nil
             if !overlayState.idleHover {
+                overlayState.shortcutLabel = idleShortcutLabel()
                 overlayState.idleHover = true
                 applyLayout(animated: true)
             }
@@ -762,6 +849,7 @@ struct WisprIslandView: View {
     let onIdlePress: () -> Void
     let onDragChanged: () -> Void
     let onDragEnded: () -> Void
+    var closeRecovery: () -> Void = {}
 
     private let spring = Animation.spring(response: 0.3, dampingFraction: 0.82)
     @Environment(\.colorScheme) private var systemScheme
@@ -816,16 +904,50 @@ struct WisprIslandView: View {
     var body: some View {
         ZStack(alignment: containerAlignment) {
             Color.clear
-            shape
+            ZStack {
+                if state.phase == .recovery, let notice = state.recovery {
+                    RecoveryContent(notice: notice, close: {
+                        if state.recovery?.id == notice.id { closeRecovery() }
+                    }, isCurrent: { state.recovery?.id == notice.id })
+                        .id(notice.id)
+                        .transition(.asymmetric(
+                            insertion: .opacity.animation(.easeOut(duration: 0.18).delay(notice.compact ? 0.44 : 0.15)),
+                            removal: .opacity.animation(.easeOut(duration: 0.10))
+                        ))
+                } else {
+                    interactiveShape
+                        .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.075))))
+                }
+            }
                 .frame(width: state.shapeSize.width, height: state.shapeSize.height)
-                .contentShape(RoundedRectangle(cornerRadius: showsWaves ? IslandWaves.cornerRadius : state.shapeSize.height / 2))
+                .background {
+                    RoundedRectangle(cornerRadius: state.recovery?.radius ?? 15, style: .circular)
+                        .fill(Color.black.opacity(state.phase == .recovery ? 1 : 0))
+                }
+                .contentShape(RoundedRectangle(cornerRadius: state.phase == .recovery ? 16 : showsWaves ? IslandWaves.cornerRadius : state.shapeSize.height / 2))
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 4, coordinateSpace: .global)
                         .onChanged { _ in if isIdle { onDragChanged() } }
                         .onEnded { _ in if isIdle { onDragEnded() } }
                 )
+                .overlay(alignment: state.anchor == .right ? .leading : .trailing) {
+                    if state.phase == .recovery, state.recovery?.compact == true, state.recoveryHover {
+                        Button(action: closeRecovery) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 32, height: 32)
+                                .background(Color(white: 0.21), in: Circle())
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Cerrar")
+                        .overlay(Circle().strokeBorder(.white.opacity(0.24), lineWidth: 1))
+                        .offset(x: state.anchor == .right ? -38 : 38)
+                    }
+                }
                 .overlay(alignment: tooltipAlignment) {
-                    if isIdle && state.idleHover && !state.isDragging {
+                    if (isIdle && state.idleHover && !state.isDragging) || (state.showsControls && state.recordingHover != nil && !showsWaves) {
                         tooltip
                             .offset(tooltipOffset)
                             .transition(.opacity)
@@ -833,13 +955,52 @@ struct WisprIslandView: View {
                 }
                 .padding(state.isDragging ? 0 : WisprIsland.stagePadding)
         }
-        .animation(spring, value: state.shapeSize)
+        .animation(resizeAnimation, value: state.shapeSize)
         .animation(.easeInOut(duration: 0.2), value: state.phase)
         .animation(.easeInOut(duration: 0.2), value: state.idleHover)
     }
 
+    private var resizeAnimation: Animation {
+        guard state.phase == .recovery else { return spring }
+        return state.folding ? .easeOut(duration: 0.095) : .spring(response: 0.38, dampingFraction: 0.81)
+    }
+
+    @ViewBuilder
+    private var interactiveShape: some View {
+        if state.showsControls && !showsWaves {
+            IslandStack(isVertical: isVerticalLayout, spacing: 0) {
+                recordingButton(cancel: true)
+                shape
+                    .frame(width: isVerticalLayout ? nil : max(0, state.shapeSize.width - 52),
+                           height: isVerticalLayout ? max(0, state.shapeSize.height - 52) : nil)
+                recordingButton(cancel: false)
+            }
+            .background(Capsule().fill(Color.black))
+            .overlay(Capsule().strokeBorder(WisprIsland.border, lineWidth: 1).allowsHitTesting(false))
+        } else {
+            shape
+        }
+    }
+
+    private func recordingButton(cancel: Bool) -> some View {
+        let hovered = state.recordingHover == (cancel ? .cancel : .finish)
+        return Button(action: cancel ? onCancelButtonPressed : onStopButtonPressed) {
+            Image(systemName: cancel ? "xmark" : "checkmark")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(cancel ? Color.white : Color.black)
+                .frame(width: 19, height: 19)
+                .background(Circle().fill(Color.white.opacity(cancel ? (hovered ? 0.44 : 0.22) : 1)))
+                .scaleEffect(hovered ? 1.1 : 1)
+                .frame(width: 26, height: 26)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(cancel ? "Cancelar" : "Terminar y pegar")
+    }
+
     private var pillInnerPadding: CGFloat {
         if isIdle { return 0 }
+        if state.showsControls { return WisprIsland.controlInset }
         if state.phase == .transcribing { return 11 }
         return 14
     }
@@ -867,8 +1028,10 @@ struct WisprIslandView: View {
             ZStack {
                 Capsule(style: .continuous)
                     .fill(pillBackground)
-                Capsule(style: .continuous)
-                    .strokeBorder(pillBorderColor, lineWidth: 1)
+                if !state.showsControls {
+                    Capsule(style: .continuous)
+                        .strokeBorder(pillBorderColor, lineWidth: 1)
+                }
                 content
                     .padding(isVerticalLayout ? .vertical : .horizontal, pillInnerPadding)
                     .transition(.opacity)
@@ -956,13 +1119,26 @@ struct WisprIslandView: View {
 
     private var tooltip: some View {
         HStack(spacing: 4) {
-            Text("Dictate")
-            Text(state.shortcutLabel).fontWeight(.bold)
+            if isIdle {
+                Text("Dictar")
+                if !state.shortcutLabel.isEmpty { Text(state.shortcutLabel).fontWeight(.bold) }
+            } else if state.recordingHover == .cancel {
+                Text("Cancelar")
+            } else if state.recordingHover == .center && !state.stopShortcutLabel.isEmpty {
+                Text("Pulsa")
+                Text(state.stopShortcutLabel).fontWeight(.bold)
+                Text("para terminar y pegar")
+            } else {
+                Text("Terminar y pegar")
+            }
         }
         .font(WisprFonts.figtree(14, weight: .medium))
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
         .frame(height: 34)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .frame(maxWidth: 430)
         .fixedSize()
         .background(Capsule().fill(Color.black))
         .overlay(Capsule().strokeBorder(WisprIsland.border, lineWidth: 1))
@@ -971,6 +1147,7 @@ struct WisprIslandView: View {
     @ViewBuilder
     private var content: some View {
         switch state.phase {
+        case .recovery: EmptyView()
         case .idle:
             if state.isDragging {
                 IslandMiniWaveformIcon(isVertical: state.anchor.isVertical)

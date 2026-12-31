@@ -179,9 +179,9 @@ struct IslandWavesChip: View {
             if state.phase == .recording {
                 if isToggle {
                     Button(action: onStop) { hint("Parar", key: state.stopShortcutLabel) }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.plain).help("Terminar y pegar")
                     Button(action: onCancel) { hint("Cancelar", key: "esc") }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.plain).help("Cancelar")
                 } else {
                     hint("Suelta para parar", key: state.stopShortcutLabel)
                 }
@@ -205,13 +205,15 @@ struct IslandWavesChip: View {
     private func hint(_ title: String, key: String) -> some View {
         HStack(spacing: 7) {
             Text(title).font(WisprFonts.figtree(13))
-            Text(key)
-                .font(WisprFonts.figtree(11, weight: .semibold))
-                .foregroundStyle(dark ? Color.white.opacity(0.9) : Color.black.opacity(0.85))
-                .padding(.horizontal, 5)
-                .frame(height: 18)
-                .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(dark ? Color.white.opacity(0.16) : Color(white: 0.863)))
+            if !key.isEmpty {
+                Text(key)
+                    .font(WisprFonts.figtree(11, weight: .semibold))
+                    .foregroundStyle(dark ? Color.white.opacity(0.9) : Color.black.opacity(0.85))
+                    .padding(.horizontal, 5)
+                    .frame(height: 18)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(dark ? Color.white.opacity(0.16) : Color(white: 0.863)))
+            }
         }
         .lineLimit(1)
         .contentShape(Rectangle())

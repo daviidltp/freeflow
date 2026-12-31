@@ -18,7 +18,7 @@ struct HomeView: View {
     private var groupedHistory: [(day: Date, items: [PipelineHistoryItem])] {
         let calendar = Calendar.current
         let sorted = appState.pipelineHistory
-            .filter { !displayText(for: $0).isEmpty }
+            .filter { $0.canRecoverCancellation || !displayText(for: $0).isEmpty }
             .sorted { $0.timestamp > $1.timestamp }
         let grouped = Dictionary(grouping: sorted) { calendar.startOfDay(for: $0.timestamp) }
         return grouped.keys.sorted(by: >).map { (day: $0, items: grouped[$0] ?? []) }
@@ -146,16 +146,28 @@ private struct HomeHistoryRow: View {
                 .frame(width: 64, alignment: .leading)
                 .padding(.top, 1)
 
-            Text(displayText(for: item))
-                .font(WisprFonts.figtree(14))
-                .foregroundStyle(WisprPalette.foreground)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-
+            if item.canRecoverCancellation {
+                Text(item.postProcessingStatus.hasPrefix("Error:") ? "No se pudo recuperar el dictado" : "Dictado cancelado")
+                    .font(WisprFonts.figtree(14))
+                    .foregroundStyle(WisprPalette.mutedForeground)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                let busy = appState.retryingItemIDs.contains(item.id)
+                Button(busy ? "Recuperando…" : "Recuperar") { appState.retryTranscription(item: item) }
+                    .disabled(busy)
+                    .help("Transcribir y copiar el texto")
+            } else {
+                Text(displayText(for: item))
+                    .font(WisprFonts.figtree(14))
+                    .foregroundStyle(WisprPalette.foreground)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 4) {
-                iconButton(showsDetails ? "chevron.up" : "info.circle", help: "Run details") { showsDetails.toggle() }
-                iconButton(copied ? "checkmark" : "doc.on.doc", help: "Copy") { copy() }
+                if !item.canRecoverCancellation {
+                    iconButton(showsDetails ? "chevron.up" : "info.circle", help: "Run details") { showsDetails.toggle() }
+                    iconButton(copied ? "checkmark" : "doc.on.doc", help: "Copy") { copy() }
+                }
                 iconButton("trash", help: "Delete") { appState.deleteHistoryEntry(id: item.id) }
             }
             .opacity(isHovering || showsDetails ? 1 : 0)

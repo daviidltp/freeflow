@@ -20,6 +20,8 @@ enum GlobalShortcutBackendError: LocalizedError {
 final class GlobalShortcutBackend {
     private var eventTap: CFMachPort?
     private var eventTapRunLoopSource: CFRunLoopSource?
+    var onMouseButton: ((Int, Bool) -> Bool)?
+    private var consumedButtons = Set<Int>()
     private var fnKeyIsDown = false
 
     var onInputEvent: ((ShortcutInputEvent) -> ShortcutConsumeDecision)?
@@ -44,7 +46,7 @@ final class GlobalShortcutBackend {
         let eventMask = [
             CGEventType.flagsChanged,
             CGEventType.keyDown,
-            CGEventType.keyUp
+            CGEventType.keyUp, .otherMouseDown, .otherMouseUp, .otherMouseDragged
         ].reduce(CGEventMask(0)) { partialResult, eventType in
             partialResult | (CGEventMask(1) << eventType.rawValue)
         }
@@ -95,6 +97,7 @@ final class GlobalShortcutBackend {
     }
 
     private func notifyBackendReset() {
+        consumedButtons.removeAll()
         fnKeyIsDown = false
         _ = onInputEvent?(.backendReset)
     }
@@ -108,6 +111,19 @@ final class GlobalShortcutBackend {
                 fnKeyIsDown = ModifierKeyEventState.currentFunctionKeyIsDown()
             }
             return Unmanaged.passUnretained(event)
+
+        case .otherMouseDown, .otherMouseDragged, .otherMouseUp:
+            let number = Int(event.getIntegerValueField(.mouseEventButtonNumber))
+            if type == .otherMouseDown {
+                consumedButtons.remove(number)
+                let modifiers: CGEventFlags = [.maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn]
+                if onMouseButton?(number, !event.flags.intersection(modifiers).isEmpty) == true {
+                    consumedButtons.insert(number)
+                }
+            }
+            guard consumedButtons.contains(number) else { return Unmanaged.passUnretained(event) }
+            if type == .otherMouseUp { consumedButtons.remove(number) }
+            return nil
 
         case .flagsChanged, .keyDown, .keyUp:
             guard let nsEvent = NSEvent(cgEvent: event) else {
