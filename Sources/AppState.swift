@@ -1331,9 +1331,19 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 preparePaste: { restore = self.writeTranscriptToPasteboard(text) },
                 paste: { self.pasteAtCursor(processIdentifier: target.processIdentifier) }
             )
-            self.restoreClipboardIfNeeded(restore)
-            if !pasted { self.recoveryMessage("Texto recuperado en el historial") }
+            if pasted || self.textInsertionTargetID != target.identifier {
+                self.restoreClipboardIfNeeded(restore)
+            } else {
+                // A delayed restore would overwrite the user's fallback copy.
+                self.copyRecoveredDictation(text)
+            }
         }
+    }
+
+    private func copyRecoveredDictation(_ text: String) {
+        NSPasteboard.general.clearContents()
+        let copied = NSPasteboard.general.setString(text, forType: .string)
+        recoveryMessage(copied ? "Dictado copiado" : "Texto recuperado en el historial")
     }
 
     private func saveCancellation(_ url: URL, undo: IslandUndo? = nil) {
@@ -1555,10 +1565,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
                                 return
                             }
                             lastTranscript = trimmedRetryTranscript
-                            NSPasteboard.general.clearContents()
-                            let copied = NSPasteboard.general.setString(trimmedRetryTranscript, forType: .string)
                             if item.canRecoverCancellation {
-                                recoveryMessage(copied ? "Dictado copiado" : "Texto recuperado en el historial")
+                                copyRecoveredDictation(trimmedRetryTranscript)
+                            } else {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(trimmedRetryTranscript, forType: .string)
                             }
                         }
                     } catch {

@@ -13,6 +13,7 @@ lines = source.lines
 method_names = %w[
   prepareForegroundApplicationForInsertion
   insertTranscriptWhenShortcutReleased
+  pasteRecoveredDictation
   performAtTarget
   sameAccessibilityElement
   userInputEventCounts
@@ -69,6 +70,10 @@ generated = <<~SWIFT
 
       func testPrepareForegroundApplicationForInsertion() {
           prepareForegroundApplicationForInsertion()
+      }
+
+      func testUndo(_ text: String, target: TestInsertionTarget) {
+          pasteRecoveredDictation(text, into: target)
       }
 
       func testDispatchInsertion(
