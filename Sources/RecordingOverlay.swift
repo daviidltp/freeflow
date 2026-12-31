@@ -75,6 +75,8 @@ enum WisprIsland {
     static let barCount = 10
     static let barWidth: CGFloat = 2
     static let barSpacing: CGFloat = 2
+    static let waveformWidth = CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * barSpacing
+    static let controlInset: CGFloat = 5
     static let maxBarHeight: CGFloat = 12
     static let minBarHeight: CGFloat = 2
     static let bottomMargin: CGFloat = 10
@@ -676,7 +678,9 @@ final class RecordingOverlayManager {
                 return width
             }
             // Ancho del contenido central sin los controles.
-            var width: CGFloat = 73
+            var width: CGFloat = overlayState.showsControls
+                ? WisprIsland.waveformWidth + 2 * WisprIsland.controlInset
+                : 73
             if overlayState.phase == .recording {
                 if overlayState.showsRecordingTimer { width += 38 }
                 if overlayState.isCommandMode { width += 20 }
@@ -996,6 +1000,7 @@ struct WisprIslandView: View {
 
     private var pillInnerPadding: CGFloat {
         if isIdle { return 0 }
+        if state.showsControls { return WisprIsland.controlInset }
         if state.phase == .transcribing { return 11 }
         return 14
     }
