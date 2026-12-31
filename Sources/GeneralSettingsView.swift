@@ -592,6 +592,17 @@ private struct ShortcutSettingsPage: View {
             SettingsRowDivider()
             row("Pulsar para empezar y parar", icon: "record.circle", role: .toggle, selection: appState.toggleShortcut)
             SettingsRowDivider()
+            SettingsRow("Dictar con el ratón", icon: "computermouse",
+                        detail: "Pulsa para empezar y vuelve a pulsar para parar. Sustituye el clic habitual de ese botón.") {
+                Dropdown("Botón del ratón", value: appState.mouseButton.title, sections: [
+                    DropdownSection(options: DictationMouseButton.allCases.map { button in
+                        DropdownOption(title: button.title, isSelected: appState.mouseButton == button) {
+                            appState.mouseButton = button
+                        }
+                    })
+                ])
+            }
+            SettingsRowDivider()
             row("Pegar otra vez", icon: "arrow.uturn.down", detail: "El último dictado.", role: .copyAgain, selection: appState.copyAgainShortcut)
             if appState.usesFnShortcut {
                 SettingsRowDivider()

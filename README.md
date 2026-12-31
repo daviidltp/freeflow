@@ -39,6 +39,12 @@ Descarga `FreeFlow.dmg` de la última versión `v…` en [Releases](https://gith
 
 **Qué diferencia a este fork del original:** el vocabulario personalizado se envía también a Whisper y se aplican reemplazos fijos tras la limpieza, se restaura la capitalización de los términos cuando Whisper los grita en mayúsculas, hay icono en blanco y negro y las actualizaciones apuntan a este repo.
 
+### Recuperar un dictado y usar el ratón en Mac
+
+Al cancelar con Escape o con la cruz, FreeFlow guarda el audio disponible en el historial local, limitado a 20 entradas. Pulsa **Recuperar** en el aviso o en Inicio para transcribirlo con los servicios configurados y copiar el texto al portapapeles. No se pega automáticamente. Para borrar el audio, elimina la entrada en Inicio.
+
+En **Ajustes → Atajos → Dictar con el ratón**, elige el botón central o uno lateral. Un clic inicia el dictado y otro lo termina. El botón elegido pierde su función habitual mientras FreeFlow atiende el atajo. Elige **Desactivado** para restaurarla.
+
 ### Requisitos para compilarla
 
 - Un Mac con macOS 14 o superior (la app descargada funciona desde macOS 13).

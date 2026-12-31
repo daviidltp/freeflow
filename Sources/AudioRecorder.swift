@@ -368,12 +368,9 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
             self._recording.withLock { $0 = false }
 
             let completion = completion
-            let discardURL = self.finishAudioFileLocked(discard: true)
+            _ = self.finishAudioFileLocked(discard: true)
             self.teardownSessionLocked()
             self.liveLevelNormalizerLock.withLock { $0.reset() }
-            if let discardURL {
-                try? FileManager.default.removeItem(at: discardURL)
-            }
 
             DispatchQueue.main.async {
                 self.isRecording = false
@@ -441,7 +438,6 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
             // then drop the silent audio captured so far; the new session rewrites the file.
             teardownSessionLocked()
             _ = finishAudioFileLocked(discard: true)
-            try? FileManager.default.removeItem(at: outputURL)
             receivedNonSilentAudio.withLock { $0 = false }
             // Before starting: the new device may deliver sound inside startRunning().
             captureTiming.withLock { $0.restartBeforeReady(at: .now) }
@@ -483,6 +479,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
                 self.fileWriteError = nil
             }
             if !shouldKeepFile {
+                if let finalizedURL { try? FileManager.default.removeItem(at: finalizedURL) }
                 self.tempFileURL = nil
             }
         }
@@ -866,8 +863,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
                 guard active else {
                     // Stop or cancel invalidated this recording while makeSession/startRunning was executing.
                     self.teardownSessionLocked()
-                    let discardURL = self.finishAudioFileLocked(discard: true)
-                    if let discardURL { try? FileManager.default.removeItem(at: discardURL) }
+                    _ = self.finishAudioFileLocked(discard: true)
                     return false
                 }
                 self._recording.withLock { $0 = true }
@@ -919,21 +915,21 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         }
     }
 
-    func cancelRecording() {
+    func cancelRecording(recover: ((URL?) -> Void)? = nil) {
         captureTiming.withLock { $0.invalidate() }
         sessionQueue.async {
             self.cancelWatchdog()
-            self.teardownSessionLocked()
-            let discardURL = self.finishAudioFileLocked(discard: true)
+            self.audioDataOutput?.setSampleBufferDelegate(nil, queue: nil)
+            let audio = self.finishAudioFileLocked(discard: recover == nil)
+            self.tempFileURL = nil
             self._recording.withLock { $0 = false }
             self.liveLevelNormalizerLock.withLock { $0.reset() }
-            if let discardURL {
-                try? FileManager.default.removeItem(at: discardURL)
-            }
             DispatchQueue.main.async {
                 self.isRecording = false
                 self.audioLevel = 0.0
+                recover?(audio)
             }
+            self.teardownSessionLocked()
         }
     }
 

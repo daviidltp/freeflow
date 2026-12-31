@@ -619,6 +619,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var recordingCaptureStartedAt: ContinuousClock.Instant?
     private var lastRecordingSeconds: Double?
     private var transcriptionTask: Task<Void, Never>?
+    @Published var mouseButton = DictationMouseButton(rawValue: UserDefaults.standard.integer(forKey: "dictationMouseButton")) ?? .disabled {
+        didSet { UserDefaults.standard.set(mouseButton.rawValue, forKey: "dictationMouseButton") }
+    }
+    private let recoveryNotice = RecoveryNotice()
+    private var transcriptionID: UUID?
     private var transcribingAudioFileName: String?
     private var contextService: AppContextService
     private var contextCaptureTask: Task<AppContext?, Never>?
@@ -846,7 +851,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
         overlayManager.onCancelButtonPressed = { [weak self] in
             DispatchQueue.main.async {
-                self?.cancelToggleShortcutSession()
+                self?.cancelShortcutSession()
             }
         }
         overlayManager.onIdleDictatePressed = { [weak self] in
@@ -1267,6 +1272,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 Self.deleteAudioFile(audioFileName)
             }
             pipelineHistory = []
+            recoveryNotice.dismiss()
         } catch {
             errorMessage = "Unable to clear run history: \(error.localizedDescription)"
         }
@@ -1279,13 +1285,58 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 Self.deleteAudioFile(audioFileName)
             }
             pipelineHistory.remove(at: index)
+            recoveryNotice.dismiss()
         } catch {
             errorMessage = "Unable to delete run history entry: \(error.localizedDescription)"
         }
     }
 
+    private func openRecoveryHistory() {
+        selectedSettingsTab = .home
+        NotificationCenter.default.post(name: .showSettings, object: nil)
+    }
+
+    private func recoveryMessage(_ text: String) {
+        guard !isRecording, !isTranscribing else { return }
+        recoveryNotice.show(text) { [weak self] in self?.openRecoveryHistory() }
+    }
+
+    private func saveCancellation(_ url: URL) {
+        guard let saved = Self.saveAudioFile(from: url) else {
+            recoveryMessage("No se pudo guardar el audio")
+            return
+        }
+        if FileManager.default.fileExists(atPath: url.path) { try? FileManager.default.removeItem(at: url) }
+        saveCancellation(named: saved.fileName)
+    }
+
+    private func saveCancellation(named name: String) {
+        let item = PipelineHistoryItem.cancelled(audioFileName: name)
+        do {
+            let removed = try pipelineHistoryStore.append(item, maxCount: maxPipelineHistoryCount)
+            removed.forEach(Self.deleteAudioFile)
+            pipelineHistory = pipelineHistoryStore.loadAllHistory()
+            guard pipelineHistory.contains(where: { $0.id == item.id }) else {
+                Self.deleteAudioFile(name)
+                recoveryMessage("No se pudo guardar el audio")
+                return
+            }
+            guard !isRecording, !isTranscribing else { return }
+            recoveryNotice.show("Dictado cancelado", recover: { [weak self] in
+                self?.retryTranscription(item: item)
+            }, history: { [weak self] in self?.openRecoveryHistory() })
+        } catch {
+            if !pipelineHistoryStore.loadAllHistory().contains(where: { $0.id == item.id }) {
+                Self.deleteAudioFile(name)
+            }
+            recoveryMessage("No se pudo actualizar el historial")
+        }
+    }
+
     func retryTranscription(item: PipelineHistoryItem) {
-        guard let audioFileName = item.audioFileName else { return }
+        guard let audioFileName = item.audioFileName,
+              pipelineHistory.contains(where: { $0.id == item.id }) else { return }
+        if item.canRecoverCancellation { recoveryNotice.dismiss() }
         guard !retryingItemIDs.contains(item.id) else { return }
 
         retryingItemIDs.insert(item.id)
@@ -1294,6 +1345,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
             retryingItemIDs.remove(item.id)
             errorMessage = "Audio file not found for retry."
+            if item.canRecoverCancellation { recoveryMessage("No se encuentra el audio") }
             return
         }
 
@@ -1413,7 +1465,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 )
                 postProcessingPrompt = result.prompt
 
+                if item.canRecoverCancellation && finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
                 await MainActor.run {
+                    guard self.pipelineHistory.contains(where: { $0.id == item.id }) else {
+                        retryingItemIDs.remove(item.id)
+                        return
+                    }
                     let updatedItem = PipelineHistoryItem(
                         intent: item.intent,
                         selectedText: item.selectedText,
@@ -1444,9 +1503,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         if !trimmedRetryTranscript.isEmpty {
                             lastTranscript = trimmedRetryTranscript
                             NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(trimmedRetryTranscript, forType: .string)
+                            let copied = NSPasteboard.general.setString(trimmedRetryTranscript, forType: .string)
+                            if item.canRecoverCancellation {
+                                recoveryMessage(copied ? "Dictado copiado" : "Texto recuperado en el historial")
+                            }
                         }
                     } catch {
+                        if item.canRecoverCancellation { recoveryMessage("No se pudo guardar el texto") }
                         errorMessage = "Failed to save retry result: \(error.localizedDescription)"
                     }
                     retryingItemIDs.remove(item.id)
@@ -1469,7 +1532,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         contextScreenshotDataURL: item.contextScreenshotDataURL,
                         contextScreenshotStatus: item.contextScreenshotStatus,
                         postProcessingStatus: "Error: \(error.localizedDescription)",
-                        debugStatus: "Retry failed",
+                        debugStatus: item.canRecoverCancellation ? "Cancelled" : "Retry failed",
                         customVocabulary: item.customVocabulary,
                         audioFileName: item.audioFileName,
                         contextAppName: item.contextAppName,
@@ -1480,6 +1543,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         try pipelineHistoryStore.update(updatedItem)
                         pipelineHistory = pipelineHistoryStore.loadAllHistory()
                     } catch {}
+                    if item.canRecoverCancellation { recoveryMessage("No se pudo recuperar el dictado") }
                     retryingItemIDs.remove(item.id)
                 }
             }
@@ -1837,6 +1901,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 self?.handleShortcutEvent(event)
             }
         }
+        hotkeyManager.onMouseButton = { [weak self] number, modified in
+            guard let self, self.mouseButton.matches(number, modified: modified),
+                  !self.isTranscribing, self.pendingShortcutStartMode == nil,
+                  self.activeRecordingTriggerMode == nil || (self.isRecording && self.activeRecordingTriggerMode == .toggle)
+            else { return false }
+            DispatchQueue.main.async { [weak self] in self?.toggleRecording() }
+            return true
+        }
         hotkeyManager.onEscapeKeyPressed = { [weak self] in
             self?.handleEscapeKeyPress() ?? false
         }
@@ -1868,6 +1940,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         insertionAccessibilityCancellable = nil
         hotkeyMonitoringErrorMessage = nil
         hotkeyManager.onShortcutEvent = nil
+        hotkeyManager.onMouseButton = nil
         hotkeyManager.onEscapeKeyPressed = nil
         hotkeyManager.stop()
     }
@@ -1953,8 +2026,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return true
         }
 
-        if pendingShortcutStartMode == .toggle || activeRecordingTriggerMode == .toggle {
-            cancelToggleShortcutSession()
+        if pendingShortcutStartMode != nil || activeRecordingTriggerMode != nil {
+            cancelShortcutSession()
             return true
         }
 
@@ -1989,8 +2062,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         stopAndTranscribe()
     }
 
-    private func cancelToggleShortcutSession() {
-        guard pendingShortcutStartMode == .toggle || activeRecordingTriggerMode == .toggle else { return }
+    private func cancelShortcutSession() {
+        guard pendingShortcutStartMode != nil || activeRecordingTriggerMode != nil else { return }
 
         textInsertionTargetID = nil
         cancelPendingShortcutStart()
@@ -2012,7 +2085,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
         statusText = "Cancelled"
         overlayManager.dismiss()
         tearDownRealtimeService()
-        audioRecorder.cancelRecording()
+        recordingCaptureStartedAt = nil
+        audioRecorder.cancelRecording { [weak self] url in
+            if let url { self?.saveCancellation(url) }
+        }
         restoreAudioInterruptionIfNeeded()
         endCriticalDictationActivity()
         refreshAvailableMicrophonesIfNeeded()
@@ -2040,10 +2116,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
         debugStatusMessage = "Cancelled"
         statusText = "Cancelled"
         overlayManager.dismiss()
-        audioRecorder.cleanup()
+        transcriptionID = nil
+        // Before stopRecording returns, its callback still owns the WAV.
+        tearDownRealtimeService()
         if let transcribingAudioFileName {
-            Self.deleteAudioFile(transcribingAudioFileName)
             self.transcribingAudioFileName = nil
+            saveCancellation(named: transcribingAudioFileName)
+            audioRecorder.cleanup()
         }
         endCriticalDictationActivity()
         refreshAvailableMicrophonesIfNeeded()
@@ -2404,6 +2483,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     private func beginRecording(triggerMode: RecordingTriggerMode) {
         os_log(.info, log: recordingLog, "beginRecording() entered")
+        recoveryNotice.dismiss()
         beginCriticalDictationActivity()
         clearPendingOverlayDismissToken()
         errorMessage = nil
@@ -3025,8 +3105,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
         playAlertSound(named: "Pop")
         overlayManager.showTranscribing()
         let timingStart = ContinuousClock.now
+        let sessionID = UUID()
+        transcriptionID = sessionID
         audioRecorder.stopRecording { [weak self] fileURL in
             guard let self else { return }
+            guard self.transcriptionID == sessionID else {
+                inFlightContextTask?.cancel()
+                if let fileURL { self.saveCancellation(fileURL) }
+                return
+            }
             let activeIncremental = self.incrementalTranscriber
             self.incrementalTranscriber = nil
             let activeCohereIncremental = self.cohereIncrementalTranscriber
@@ -3219,6 +3306,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     let bootstrapTranscript = rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !bootstrapTranscript.isEmpty {
                         await MainActor.run { [weak self] in
+                            guard self?.transcriptionID == sessionID else { return }
                             self?.lastTranscript = bootstrapTranscript
                         }
                     }
@@ -3227,6 +3315,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     let timingContextEnd = ContinuousClock.now
                     try Task.checkCancellation()
                     await MainActor.run { [weak self] in
+                        guard self?.transcriptionID == sessionID else { return }
                         self?.debugStatusMessage = "Running post-processing"
                     }
                     let cleanup = self.styleChoice(
@@ -3398,7 +3487,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         total: timingStart.duration(to: timingDone)
                     )
                     await MainActor.run {
-                        guard self.isTranscribing else { return }
+                        guard self.transcriptionID == sessionID, self.isTranscribing else { return }
                         self.lastContextSummary = appContext.contextSummary
                         self.lastContextScreenshotDataURL = appContext.screenshotDataURL
                         self.lastContextScreenshotStatus = appContext.screenshotError
@@ -3478,6 +3567,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     }
                 } catch is CancellationError {
                     await MainActor.run {
+                        guard self.transcriptionID == sessionID else { return }
                         self.transcriptionTask = nil
                         self.endCriticalDictationActivity()
                     }
@@ -3491,7 +3581,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         resolvedContext = self.fallbackContextAtStop()
                     }
                     await MainActor.run {
-                        guard self.isTranscribing else { return }
+                        guard self.transcriptionID == sessionID, self.isTranscribing else { return }
                         self.transcriptionTask = nil
                         self.transcribingAudioFileName = nil
                         let userFacingErrorMessage = self.formattedTranscriptionError(error)
