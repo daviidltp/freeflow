@@ -623,7 +623,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var mouseButton = DictationMouseButton(rawValue: UserDefaults.standard.integer(forKey: "dictationMouseButton")) ?? .disabled {
         didSet { UserDefaults.standard.set(mouseButton.rawValue, forKey: "dictationMouseButton") }
     }
-    private let recoveryNotice = RecoveryNotice()
     private var transcriptionID: UUID?
     private var transcribingAudioFileName: String?
     private var contextService: AppContextService
@@ -1276,7 +1275,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 Self.deleteAudioFile(audioFileName)
             }
             pipelineHistory = []
-            recoveryNotice.dismiss()
+            overlayManager.dismissRecovery()
         } catch {
             errorMessage = "Unable to clear run history: \(error.localizedDescription)"
         }
@@ -1289,7 +1288,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 Self.deleteAudioFile(audioFileName)
             }
             pipelineHistory.remove(at: index)
-            recoveryNotice.dismiss()
+            overlayManager.dismissRecovery()
         } catch {
             errorMessage = "Unable to delete run history entry: \(error.localizedDescription)"
         }
@@ -1302,7 +1301,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     private func recoveryMessage(_ text: String) {
         guard !isRecording, !isTranscribing else { return }
-        recoveryNotice.show(text) { [weak self] in self?.openRecoveryHistory() }
+        overlayManager.showRecovery(text) { [weak self] in self?.openRecoveryHistory() }
     }
 
     // Only the short-lived Undo action can insert. History never holds an AX target.
@@ -1367,19 +1366,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 return
             }
             guard !isRecording, !isTranscribing else { return }
-            if let undo, let frame = overlayManager.undoFrame(size: RecoveryNotice.undoSize) {
-                recoveryNotice.showUndo(at: frame) { [weak self] in
+            if let undo {
+                overlayManager.showUndo { [weak self] in
                     guard let self, !self.isRecording, !self.isTranscribing else { return }
                     self.textInsertionTargetID = undo.target?.identifier
                     self.retryTranscription(item: item, undoTarget: undo.target)
-                    if self.retryingItemIDs.contains(item.id),
-                       let progressFrame = self.overlayManager.undoFrame(size: RecoveryNotice.progressSize) {
-                        self.recoveryNotice.showProgress(at: progressFrame, itemID: item.id)
-                    }
                 }
                 return
             }
-            recoveryNotice.show("Dictado cancelado", recover: { [weak self] in
+            overlayManager.showRecovery("Dictado cancelado", recover: { [weak self] in
                 self?.retryTranscription(item: item)
             }, history: { [weak self] in self?.openRecoveryHistory() })
         } catch {
@@ -1393,8 +1388,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
     func retryTranscription(item: PipelineHistoryItem, undoTarget: AppTextInsertionTarget? = nil) {
         guard let audioFileName = item.audioFileName,
               pipelineHistory.contains(where: { $0.id == item.id }) else { return }
-        if item.canRecoverCancellation { recoveryNotice.dismiss() }
         guard !retryingItemIDs.contains(item.id) else { return }
+        if item.canRecoverCancellation, !isRecording, !isTranscribing {
+            overlayManager.showRecoveryProgress(itemID: item.id)
+        }
 
         retryingItemIDs.insert(item.id)
 
@@ -1526,7 +1523,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 await MainActor.run {
-                    self.recoveryNotice.endProgress(itemID: item.id)
+                    self.overlayManager.endProgress(itemID: item.id)
                     guard self.pipelineHistory.contains(where: { $0.id == item.id }) else {
                         retryingItemIDs.remove(item.id)
                         return
@@ -1580,7 +1577,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 }
             } catch {
                 await MainActor.run {
-                    self.recoveryNotice.endProgress(itemID: item.id)
+                    self.overlayManager.endProgress(itemID: item.id)
                     let updatedItem = PipelineHistoryItem(
                         intent: item.intent,
                         selectedText: item.selectedText,
@@ -2162,11 +2159,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
         errorMessage = nil
         debugStatusMessage = "Cancelled"
         statusText = "Cancelled"
-        overlayManager.dismiss()
         tearDownRealtimeService()
         recordingCaptureStartedAt = nil
         audioRecorder.cancelRecording { [weak self] url in
             if let url { self?.saveCancellation(url, undo: undo) }
+            else if let self, !self.isRecording, !self.isTranscribing { self.overlayManager.dismiss() }
         }
         restoreAudioInterruptionIfNeeded()
         endCriticalDictationActivity()
@@ -2178,6 +2175,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     private func cancelTranscription() {
         guard isTranscribing else { return }
+        if transcriptionTask != nil && transcribingAudioFileName == nil { overlayManager.dismiss() }
 
         textInsertionTargetID = nil
         transcriptionTask?.cancel()
@@ -2194,7 +2192,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         errorMessage = nil
         debugStatusMessage = "Cancelled"
         statusText = "Cancelled"
-        overlayManager.dismiss()
         transcriptionID = nil
         // Before stopRecording returns, its callback still owns the WAV.
         tearDownRealtimeService()
@@ -2562,7 +2559,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     private func beginRecording(triggerMode: RecordingTriggerMode) {
         os_log(.info, log: recordingLog, "beginRecording() entered")
-        recoveryNotice.dismiss()
+        overlayManager.dismissRecovery()
         if activeTextInsertionTarget == nil && !currentSessionIntent.isCommandMode {
             recordingElement = AppTextInsertionTarget.focusedElement()
         }
@@ -3194,6 +3191,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
             guard self.transcriptionID == sessionID else {
                 inFlightContextTask?.cancel()
                 if let fileURL { self.saveCancellation(fileURL) }
+                else if !self.isRecording, !self.isTranscribing { self.overlayManager.dismiss() }
                 return
             }
             let activeIncremental = self.incrementalTranscriber
