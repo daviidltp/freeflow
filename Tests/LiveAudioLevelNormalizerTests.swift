@@ -57,5 +57,11 @@ enum LiveAudioLevelNormalizerTests {
         _ = feed(&normalizer, speech, blocks: 50)
         let quiet = feed(&normalizer, [-45], blocks: 50)
         TestSupport.expect(quiet.last > 0.1, "Quiet speech must move the bars, got \(quiet.last)")
+
+        // Also when the user starts speaking before any room noise has been measured.
+        var fresh = LiveAudioLevelNormalizer()
+        feedZeros(&fresh, blocks: 40)
+        let first = feed(&fresh, [-45], blocks: 50)
+        TestSupport.expect(first.last > 0.1, "Quiet speech right after connecting must show, got \(first.last)")
     }
 }

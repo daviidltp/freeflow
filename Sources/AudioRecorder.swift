@@ -444,6 +444,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
     private func scheduleBluetoothRestarts() {
         guard !receivedNonSilentAudio.withLock({ $0 }),
               let device = currentInput?.device, AudioDevice.isBluetooth(device) else { return }
+        let baselineCount = _bufferCount.withLock { $0 }
         var restarts = 0
         let timer = DispatchSource.makeTimerSource(queue: sessionQueue)
         timer.schedule(
@@ -455,6 +456,8 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
             guard restarts < Self.maxBluetoothRestarts,
                   !self.isSessionInterrupted,
                   self.captureTiming.withLock({ $0.isActive }),
+                  // No buffers at all is a headset still opening: leave it alone.
+                  self._bufferCount.withLock({ $0 }) != baselineCount,
                   !self.receivedNonSilentAudio.withLock({ $0 }),
                   let session = self.captureSession else {
                 self.cancelBluetoothRestarts()

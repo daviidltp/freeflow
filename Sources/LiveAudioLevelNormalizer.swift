@@ -15,13 +15,13 @@ struct LiveAudioLevelNormalizer {
     private static let displayAttackBlend: Float = 0.45
     private static let displayReleaseBlend: Float = 0.12
 
-    private var noiseFloorDB: Float = -55
-    private var peakCeilingDB: Float = -37
+    private var noiseFloorDB: Float = -60
+    private var peakCeilingDB: Float = -42
     private var displayLevel: Float = 0
 
     mutating func reset() {
-        noiseFloorDB = -55
-        peakCeilingDB = -37
+        noiseFloorDB = -60
+        peakCeilingDB = -42
         displayLevel = 0
     }
 
