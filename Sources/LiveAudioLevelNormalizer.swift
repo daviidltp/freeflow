@@ -4,10 +4,10 @@ struct LiveAudioLevelNormalizer {
     private static let minimumRMS: Float = 0.00001
     private static let minSpanDB: Float = 18
     private static let peakHeadroomDB: Float = 8
-    private static let speechGateMarginDB: Float = 3
+    /// How far above the noise floor sound must be to count as speech. Room noise stays below it.
+    private static let speechGateMarginDB: Float = 12
     private static let minimumVisibleActiveLevel: Float = 0.12
-    private static let noiseGateNormalizedThreshold: Float = 0.06
-    private static let floorRiseWindowDB: Float = 4
+    private static let floorRiseWindowDB: Float = 10
     private static let floorFallBlend: Float = 0.12
     private static let floorRiseBlend: Float = 0.02
     private static let peakAttackBlend: Float = 0.55
@@ -26,22 +26,25 @@ struct LiveAudioLevelNormalizer {
     }
 
     mutating func normalizedLevel(forRMS rms: Float) -> Float {
+        // Exact zeros mean the microphone is not delivering sound yet (Bluetooth headsets do this
+        // while connecting). Learning them as room noise would make real silence look like speech.
+        guard rms > 0 else { return updateDisplayLevel(toward: 0) }
+
         let levelDB = 20 * log10f(max(rms, Self.minimumRMS))
 
         updateNoiseFloor(with: levelDB)
         updatePeakCeiling(with: levelDB)
 
+        let speechGateDB = noiseFloorDB + Self.speechGateMarginDB
+        guard levelDB >= speechGateDB else { return updateDisplayLevel(toward: 0) }
+
+        // updatePeakCeiling keeps the ceiling above the gate, so the span is never zero.
         let displayCeilingDB = peakCeilingDB + Self.peakHeadroomDB
-        let dynamicSpan = max(displayCeilingDB - noiseFloorDB, Self.minSpanDB + Self.peakHeadroomDB)
-        var normalized = clamp((levelDB - noiseFloorDB) / dynamicSpan)
-        let isActiveSpeech = levelDB >= noiseFloorDB + Self.speechGateMarginDB
+        let normalized = clamp((levelDB - speechGateDB) / (displayCeilingDB - speechGateDB))
+        return updateDisplayLevel(toward: max(normalized, Self.minimumVisibleActiveLevel))
+    }
 
-        if normalized < Self.noiseGateNormalizedThreshold && levelDB <= noiseFloorDB + Self.speechGateMarginDB {
-            normalized = 0
-        } else if isActiveSpeech {
-            normalized = max(normalized, Self.minimumVisibleActiveLevel)
-        }
-
+    private mutating func updateDisplayLevel(toward normalized: Float) -> Float {
         let blend = normalized > displayLevel ? Self.displayAttackBlend : Self.displayReleaseBlend
         displayLevel = mix(displayLevel, normalized, blend)
         return displayLevel

@@ -69,6 +69,12 @@ struct AudioDevice: Identifiable {
         }
     }
 
+    fileprivate static func isBluetooth(_ device: AVCaptureDevice) -> Bool {
+        MicrophoneSelectionCore.transport(
+            coreAudioTransportType: coreAudioTransportType(forUID: device.uniqueID)
+        ) == .bluetooth
+    }
+
     private static func coreAudioTransportType(forUID uid: String) -> UInt32 {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
@@ -157,6 +163,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
     private let _bufferCount = OSAllocatedUnfairLock(initialState: 0)
     private let fileWriteErrorLock = OSAllocatedUnfairLock(initialState: ())
     private var watchdogTimer: DispatchSourceTimer?
+    private var bluetoothRestartTimer: DispatchSourceTimer?
     private let sessionQueue = DispatchQueue(label: "com.zachlatta.freeflow.capture.session")
     private let sampleBufferQueue = DispatchQueue(label: "com.zachlatta.freeflow.capture.samples")
     private var activeAudioFile: AVAudioFile?
@@ -229,6 +236,12 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
     private var failureReported = false
     /// Time a microphone gets to deliver non-silent audio before it is treated as dead.
     private static let watchdogTimeout: TimeInterval = 3.0
+    /// When a silent Bluetooth headset is started again. If another device owns it (AirPods last
+    /// used by the iPhone), macOS ignores the first start, takes the headset about 0.5 s later and
+    /// never opens its microphone by itself. A normal start delivers sound within 0.8 s.
+    private static let bluetoothRestartInterval: TimeInterval = 0.9
+    /// Leaves the last attempt enough time before the watchdog gives up on the headset.
+    private static let maxBluetoothRestarts = 2
     private static let sampleRateLogLimit = 40
 
     override init() {
@@ -424,6 +437,41 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
         }
         timer.resume()
         watchdogTimer = timer
+        scheduleBluetoothRestarts()
+    }
+
+    /// Starts a silent Bluetooth headset again on the same session, which keeps the output file.
+    private func scheduleBluetoothRestarts() {
+        guard !receivedNonSilentAudio.withLock({ $0 }),
+              let device = currentInput?.device, AudioDevice.isBluetooth(device) else { return }
+        var restarts = 0
+        let timer = DispatchSource.makeTimerSource(queue: sessionQueue)
+        timer.schedule(
+            deadline: .now() + Self.bluetoothRestartInterval,
+            repeating: Self.bluetoothRestartInterval
+        )
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            guard restarts < Self.maxBluetoothRestarts,
+                  !self.isSessionInterrupted,
+                  self.captureTiming.withLock({ $0.isActive }),
+                  !self.receivedNonSilentAudio.withLock({ $0 }),
+                  let session = self.captureSession else {
+                self.cancelBluetoothRestarts()
+                return
+            }
+            restarts += 1
+            os_log(.default, log: recordingLog, "Bluetooth microphone still silent, starting it again (%d)", restarts)
+            session.stopRunning()
+            session.startRunning()
+        }
+        timer.resume()
+        bluetoothRestartTimer = timer
+    }
+
+    private func cancelBluetoothRestarts() {
+        bluetoothRestartTimer?.cancel()
+        bluetoothRestartTimer = nil
     }
 
     /// Moves an automatic recording to the next candidate microphone. Runs on the session queue.
@@ -457,6 +505,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
     private func cancelWatchdog() {
         watchdogTimer?.cancel()
         watchdogTimer = nil
+        cancelBluetoothRestarts()
     }
 
     private func finishAudioFileLocked(discard: Bool) -> URL? {
@@ -1125,7 +1174,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
 
         if let readyEvent = captureTiming.withLock({ $0.recordingStartIfReady(rms: rms) }) {
             let elapsed = (CFAbsoluteTimeGetCurrent() - recordingStartTime) * 1000
-            os_log(.info, log: recordingLog, "FIRST non-silent buffer at %.3fms — recording ready", elapsed)
+            os_log(.default, log: recordingLog, "FIRST non-silent buffer at %.3fms — recording ready", elapsed)
             DispatchQueue.main.async {
                 guard self.captureTiming.withLock({ $0.isCurrent(readyEvent) }) else { return }
                 self.onRecordingReady?(readyEvent.instant)

@@ -32,6 +32,7 @@ TEST_PRODUCTION_SOURCES = \
 	Sources/HTTP1Codec.swift \
 	Sources/LLMAPITransport.swift \
 	Sources/LLMCooldownManager.swift \
+	Sources/LiveAudioLevelNormalizer.swift \
 	Sources/LiveSpeculativeCleaner.swift \
 	Sources/MicrophoneSelectionCore.swift \
 	Sources/ModelConfiguration.swift \
