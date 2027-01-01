@@ -444,7 +444,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
     private func scheduleBluetoothRestarts() {
         guard !receivedNonSilentAudio.withLock({ $0 }),
               let device = currentInput?.device, AudioDevice.isBluetooth(device) else { return }
-        let baselineCount = _bufferCount.withLock { $0 }
+        var baselineCount = _bufferCount.withLock { $0 }
         var restarts = 0
         let timer = DispatchSource.makeTimerSource(queue: sessionQueue)
         timer.schedule(
@@ -464,8 +464,9 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
                 return
             }
             restarts += 1
-            os_log(.default, log: recordingLog, "Bluetooth microphone still silent, starting it again (%d)", restarts)
+            os_log(.info, log: recordingLog, "Bluetooth microphone still silent, starting it again (%d)", restarts)
             session.stopRunning()
+            baselineCount = self._bufferCount.withLock { $0 }
             session.startRunning()
         }
         timer.resume()
@@ -1177,7 +1178,7 @@ final class AudioRecorder: NSObject, ObservableObject, AVCaptureAudioDataOutputS
 
         if let readyEvent = captureTiming.withLock({ $0.recordingStartIfReady(rms: rms) }) {
             let elapsed = (CFAbsoluteTimeGetCurrent() - recordingStartTime) * 1000
-            os_log(.default, log: recordingLog, "FIRST non-silent buffer at %.3fms — recording ready", elapsed)
+            os_log(.info, log: recordingLog, "FIRST non-silent buffer at %.3fms — recording ready", elapsed)
             DispatchQueue.main.async {
                 guard self.captureTiming.withLock({ $0.isCurrent(readyEvent) }) else { return }
                 self.onRecordingReady?(readyEvent.instant)
