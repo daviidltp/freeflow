@@ -3933,9 +3933,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let review = makeLiveDictationReview()
         let vocabulary = customVocabulary
         let transcriber = CohereLiveTranscriber(language: resolvedTranscriptionLanguage, onSettled: review.map { review in
-            { @Sendable heard in
-                Task.detached(priority: .userInitiated) {
+            { @Sendable [weak self] heard in
+                Task.detached(priority: .userInitiated) { [weak self] in
                     let cleaned = VocabularyMatcher.apply(to: LocalTranscriptCleaner.clean(heard), vocabulary: vocabulary)
+                    guard await MainActor.run(body: { [weak self] in self?.canReviewEarly(cleaned) == true }) else { return }
                     await review.update(Self.textToReview(cleaned))
                 }
             }
@@ -3947,13 +3948,20 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// Lo mismo que decide `finishLocally` al soltar. Se mira en cada envío: la IA se puede apagar a mitad.
+    private func canReviewEarly(_ cleaned: String) -> Bool {
+        guard isRecording, case .dictation = currentSessionIntent, DictationReview.isEnabled, !preserveExactWording,
+              cleaned.split(whereSeparator: \.isWhitespace).count >= DictationReview.minimumWords,
+              findMatchingMacro(for: cleaned) == nil else { return false }
+        let context = capturedContext ?? fallbackContextAtStop()
+        return localStyleChoice(
+            appName: context.appName, bundleIdentifier: context.bundleIdentifier, windowTitle: context.windowTitle
+        )?.cleanup == .clean
+    }
+
     /// El repaso con IA que se adelanta mientras hablas, si este dictado lo va a usar.
     private func makeLiveDictationReview() -> LiveDictationReview? {
-        let context = fallbackContextAtStop()
-        guard case .dictation = currentSessionIntent, DictationReview.isEnabled, !preserveExactWording,
-              localStyleChoice(
-                  appName: context.appName, bundleIdentifier: context.bundleIdentifier, windowTitle: context.windowTitle
-              )?.cleanup == .clean else { return nil }
+        guard case .dictation = currentSessionIntent, DictationReview.isEnabled, !preserveExactWording else { return nil }
         let service = PostProcessingService(
             apiKey: apiKey,
             baseURL: apiBaseURL,

@@ -431,7 +431,7 @@ enum LocalCohereTests {
         _ = try? await pressed.finish()
         TestSupport.expectEqual(clicked.values.count, callsBeforeClick)
 
-        // Ni una respiración, por larga que sea.
+        // Ni una respiración. Algo más largo sí se transcribe: puede ser una palabra susurrada.
         let breaths = SampleCounts()
         let breathy = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
             breaths.append(samples.count)
@@ -440,9 +440,21 @@ enum LocalCohereTests {
         await dictate(speech(2.0, amplitude: 10_000) + silence(0.5), to: breathy)
         try? await Task.sleep(nanoseconds: 50_000_000)
         let callsBeforeBreath = breaths.values.count
-        await dictate(breath(0.6, amplitude: 900) + silence(0.2), to: breathy)
+        await dictate(breath(0.18, amplitude: 900) + silence(0.2), to: breathy)
         _ = try? await breathy.finish()
         TestSupport.expectEqual(breaths.values.count, callsBeforeBreath)
+
+        let whispers = SampleCounts()
+        let whispered = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
+            whispers.append(samples.count)
+            return words("Hola, no")
+        })
+        await dictate(speech(2.0, amplitude: 10_000) + silence(0.5), to: whispered)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let callsBeforeWhisper = whispers.values.count
+        await dictate(breath(0.4, amplitude: 900) + silence(0.2), to: whispered)
+        _ = try? await whispered.finish()
+        TestSupport.expectEqual(whispers.values.count, callsBeforeWhisper + 1)
 
         // Una palabra corta justo antes de soltar sí se transcribe.
         let brief = SampleCounts()

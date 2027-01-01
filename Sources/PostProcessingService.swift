@@ -207,7 +207,7 @@ Behavior:
         let (data, response) = try await transport(request)
         guard let http = response as? HTTPURLResponse else { throw PostProcessingError.invalidResponse("No HTTP response") }
         GroqUsageStore.shared.record(cleanup: http, host: URL(string: baseURL)?.host, model: model)
-        CleanupTokenBudget.record(http)
+        CleanupTokenBudget.record(http, model: model)
         if http.statusCode == 429 {
             let cooldown = LLMCooldownManager.rateLimitCooldown(from: http)
             await LLMCooldownManager.shared.setCooldown(
@@ -1014,22 +1014,28 @@ enum CleanupTokenBudget {
     static let minimumRemainingForExtraCleanup = 3_000
     static let minimumRequestsForExtraCleanup = 10
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var last: (remaining: Int, requests: Int, at: Date)?
+    nonisolated(unsafe) private static var last: (remaining: Int, at: Date)?
+    /// Cada modelo tiene su cuota diaria.
+    nonisolated(unsafe) private static var daily: [String: (requests: Int, at: Date)] = [:]
 
-    static func record(_ response: HTTPURLResponse, now: Date = Date()) {
-        guard let text = response.value(forHTTPHeaderField: "x-ratelimit-remaining-tokens"),
-              let remaining = Int(text) else { return }
-        let requests = response.value(forHTTPHeaderField: "x-ratelimit-remaining-requests").flatMap(Int.init)
-        lock.withLock { last = (remaining, requests ?? .max, now) }
+    static func record(_ response: HTTPURLResponse, model: String = "", now: Date = Date()) {
+        func count(_ header: String) -> Int? { response.value(forHTTPHeaderField: header).flatMap(Int.init) }
+        lock.withLock {
+            if let requests = count("x-ratelimit-remaining-requests") { daily[model] = (requests, now) }
+            if let remaining = count("x-ratelimit-remaining-tokens") { last = (remaining, now) }
+        }
     }
 
     static func hasRoomForExtraCleanup(now: Date = Date()) -> Bool {
         lock.withLock {
-            guard let last else { return true }
-            let age = now.timeIntervalSince(last.at)
-            // Las del día vuelven de una en una, cada cuarto de hora: una lectura baja vale una hora.
-            if last.requests < minimumRequestsForExtraCleanup, age < 3_600 { return false }
-            return last.remaining >= minimumRemainingForExtraCleanup || age >= 60
+            // Las del día vuelven de una en una, cada cuarto de hora: una lectura baja vale una hora. Un
+            // modelo ya agotado no cuenta: se usa el otro.
+            let isLow = daily.values.contains {
+                (1..<minimumRequestsForExtraCleanup).contains($0.requests) && now.timeIntervalSince($0.at) < 3_600
+            }
+            guard !isLow else { return false }
+            guard let last, now.timeIntervalSince(last.at) < 60 else { return true }
+            return last.remaining >= minimumRemainingForExtraCleanup
         }
     }
 }

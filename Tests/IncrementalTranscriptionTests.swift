@@ -106,8 +106,11 @@ enum IncrementalTranscriptionTests {
             ])!
         }
         // Las últimas peticiones del día se guardan para cuando hacen falta al soltar.
-        CleanupTokenBudget.record(response(remaining: 7_000, requests: 5), now: now)
+        CleanupTokenBudget.record(response(remaining: 7_000, requests: 5), model: "qwen", now: now)
+        CleanupTokenBudget.record(response(remaining: 7_000, requests: 90), model: "gpt", now: now)
         TestSupport.expect(!CleanupTokenBudget.hasRoomForExtraCleanup(now: now.addingTimeInterval(600)), "last requests of the day")
+        CleanupTokenBudget.record(response(remaining: 7_000, requests: 0), model: "qwen", now: now)
+        TestSupport.expect(CleanupTokenBudget.hasRoomForExtraCleanup(now: now), "a spent model leaves the other one")
         CleanupTokenBudget.record(response(remaining: 1_500), now: now)
         TestSupport.expect(!CleanupTokenBudget.hasRoomForExtraCleanup(now: now.addingTimeInterval(10)), "low budget")
         TestSupport.expect(CleanupTokenBudget.hasRoomForExtraCleanup(now: now.addingTimeInterval(61)), "budget refills")

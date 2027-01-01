@@ -39,6 +39,8 @@ final class CohereLiveTranscriber: @unchecked Sendable {
     static let silenceFloor: Float = 150
     /// Un golpe fuerte y sin tono más corto que esto es la tecla, no una palabra.
     private static let longestClickFrames = 6 // 0,12 s
+    /// Una respiración dura menos; algo más largo puede ser una palabra susurrada, que tampoco tiene tono.
+    private static let longestBreathFrames = 10 // 0,2 s
     private static let voicedCorrelation: Float = 0.5
     /// Lo que repite cada alargue. Con menos ventana que el mínimo se transcribe entera.
     private static let shortestTailOverlapFrames = 100
@@ -199,7 +201,8 @@ final class CohereLiveTranscriber: @unchecked Sendable {
     private func mayHaveWords(from frame: Int) -> Bool {
         let audible = energies.indices.dropFirst(frame).filter { energies[$0] > Self.silenceFloor }
         let loud = audible.filter { energies[$0] > Self.silenceRatio * peak }
-        return loud.count > Self.longestClickFrames || audible.contains(where: isVoiced)
+        return loud.count > Self.longestClickFrames || audible.count > Self.longestBreathFrames
+            || audible.contains(where: isVoiced)
     }
 
     /// Si el sonido se repite a un ritmo de entre 80 y 350 Hz, como la voz.
