@@ -44,7 +44,7 @@ final class CohereLiveTranscriber: @unchecked Sendable {
     private static let voicedCorrelation: Float = 0.5
     /// Lo que repite cada alargue. Con menos ventana que el mínimo se transcribe entera.
     private static let shortestTailOverlapFrames = 100
-    /// Con menos contexto el modelo oye mal el final («eso hay que arreglarlo» → «soy carrera de la obra»).
+    /// Con menos contexto el modelo oye mal el final y se inventa palabras.
     private static let minimumTailWindowFrames = 5 * 50
     private static let silenceRatio: Float = 0.10
     /// El pico decae para que un golpe fuerte no deje sordo al detector.
