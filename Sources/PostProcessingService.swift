@@ -207,6 +207,7 @@ Behavior:
         let (data, response) = try await transport(request)
         guard let http = response as? HTTPURLResponse else { throw PostProcessingError.invalidResponse("No HTTP response") }
         GroqUsageStore.shared.record(cleanup: http, host: URL(string: baseURL)?.host, model: model)
+        CleanupTokenBudget.record(http, model: model)
         if http.statusCode == 429 {
             let cooldown = LLMCooldownManager.rateLimitCooldown(from: http)
             await LLMCooldownManager.shared.setCooldown(
@@ -624,7 +625,7 @@ Model: \(model)
             throw PostProcessingError.invalidResponse("No HTTP response")
         }
         GroqUsageStore.shared.record(cleanup: httpResponse, host: URL(string: baseURL)?.host, model: model)
-        CleanupTokenBudget.record(httpResponse)
+        CleanupTokenBudget.record(httpResponse, model: model)
 
         guard httpResponse.statusCode == 200 else {
             // For 429 responses, read how long the model is rate-limited from the headers so
@@ -1005,22 +1006,34 @@ Model: \(model)
     }
 }
 
-/// Tokens por minuto que le quedan a la limpieza según la última respuesta de Groq
-/// (`x-ratelimit-remaining-tokens`). El plan gratuito da 8000 por minuto y cada
-/// limpieza gasta unos 1000, así que una limpieza de más solo se lanza si sobran.
+/// Lo que le queda a la limpieza según la última respuesta de Groq: tokens de este minuto
+/// (`x-ratelimit-remaining-tokens`) y peticiones del día (`x-ratelimit-remaining-requests`). El plan
+/// gratuito da 8000 tokens por minuto y cada limpieza gasta unos 1000, así que una limpieza de más
+/// solo se lanza si sobran; las últimas del día se guardan para las que hacen falta al soltar.
 enum CleanupTokenBudget {
     static let minimumRemainingForExtraCleanup = 3_000
+    static let minimumRequestsForExtraCleanup = 10
     private static let lock = NSLock()
     nonisolated(unsafe) private static var last: (remaining: Int, at: Date)?
+    /// Cada modelo tiene su cuota diaria.
+    nonisolated(unsafe) private static var daily: [String: (requests: Int, at: Date)] = [:]
 
-    static func record(_ response: HTTPURLResponse, now: Date = Date()) {
-        guard let text = response.value(forHTTPHeaderField: "x-ratelimit-remaining-tokens"),
-              let remaining = Int(text) else { return }
-        lock.withLock { last = (remaining, now) }
+    static func record(_ response: HTTPURLResponse, model: String, now: Date = Date()) {
+        func count(_ header: String) -> Int? { response.value(forHTTPHeaderField: header).flatMap(Int.init) }
+        lock.withLock {
+            if let requests = count("x-ratelimit-remaining-requests") { daily[model] = (requests, now) }
+            if let remaining = count("x-ratelimit-remaining-tokens") { last = (remaining, now) }
+        }
     }
 
     static func hasRoomForExtraCleanup(now: Date = Date()) -> Bool {
         lock.withLock {
+            // Las del día vuelven de una en una, cada cuarto de hora: una lectura baja vale una hora. Un
+            // modelo ya agotado no cuenta: se usa el otro.
+            let isLow = daily.values.contains {
+                (1..<minimumRequestsForExtraCleanup).contains($0.requests) && now.timeIntervalSince($0.at) < 3_600
+            }
+            guard !isLow else { return false }
             guard let last, now.timeIntervalSince(last.at) < 60 else { return true }
             return last.remaining >= minimumRemainingForExtraCleanup
         }

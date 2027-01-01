@@ -37,9 +37,15 @@ final class CohereLiveTranscriber: @unchecked Sendable {
     /// En un corte sin pausa, una palabra solo se da por buena si después suena todo esto.
     private static let forcedCutMargin = 100 // 2 s
     static let silenceFloor: Float = 150
+    /// Un golpe fuerte y sin tono más corto que esto es la tecla, no una palabra.
+    private static let longestClickFrames = 6 // 0,12 s
+    /// Una respiración dura menos; algo más largo puede ser una palabra susurrada, que tampoco tiene tono.
+    private static let longestBreathFrames = 8 // 0,16 s
+    private static let voicedCorrelation: Float = 0.5
     /// Lo que repite cada alargue. Con menos ventana que el mínimo se transcribe entera.
-    private static let tailOverlapFrames = (longest: 150, shortest: 100)
-    private static let minimumTailWindowFrames = 6 * 50
+    private static let shortestTailOverlapFrames = 100
+    /// Con menos contexto el modelo oye mal el final y se inventa palabras.
+    private static let minimumTailWindowFrames = 5 * 50
     private static let silenceRatio: Float = 0.10
     /// El pico decae para que un golpe fuerte no deje sordo al detector.
     private static let peakDecay: Float = 0.998
@@ -71,6 +77,8 @@ final class CohereLiveTranscriber: @unchecked Sendable {
 
     private let language: String?
     private let transcribeChunk: ChunkTranscriber
+    /// El texto ya dado por bueno, desde el principio, cada vez que crece. No cambia aunque sigas hablando.
+    private let onSettled: (@Sendable (String) -> Void)?
     private let lock = NSLock()
 
     // Todo lo que sigue, solo con `lock` tomado. Los frames se cuentan desde el inicio del dictado.
@@ -83,6 +91,7 @@ final class CohereLiveTranscriber: @unchecked Sendable {
     private var windowStart = 0
     private var committed: [TimedWord] = []
     private var committedEnd = 0
+    private var announcedEnd = 0
     private var draft: Draft?
     private var job: Job?
     private var nextJobID = 1
@@ -91,22 +100,26 @@ final class CohereLiveTranscriber: @unchecked Sendable {
 
     init(
         language: String?,
+        onSettled: (@Sendable (String) -> Void)? = nil,
         transcribeChunk: @escaping ChunkTranscriber = { samples, language in
             try await LocalCohereEngine.shared.transcribe(samples: samples, language: language)
         }
     ) {
         self.language = language
         self.transcribeChunk = transcribeChunk
+        self.onSettled = onSettled
     }
 
     /// Llamado en la cola de captura con muestras PCM16 a 16 kHz.
     func append(_ newSamples: [Int16]) {
-        lock.withLock {
-            guard !isClosed else { return }
+        let settled: String? = lock.withLock {
+            guard !isClosed else { return nil }
             samples.append(contentsOf: newSamples)
             analyze()
             advance()
+            return newlySettledText()
         }
+        if let settled { onSettled?(settled) }
     }
 
     func cancel() {
@@ -125,8 +138,7 @@ final class CohereLiveTranscriber: @unchecked Sendable {
             guard let job else { return nil }
             // Un borrador que no llega al final ya no sirve, y repasar uno que ya llega tampoco:
             // se cortan para no hacer cola.
-            let audible = lastAudibleFrame()
-            if job.endFrame <= audible || (draft?.endFrame ?? 0) > audible {
+            if mayHaveWords(from: job.endFrame) || draft.map({ !mayHaveWords(from: $0.endFrame) }) == true {
                 job.task.cancel()
                 self.job = nil
                 return nil
@@ -139,8 +151,7 @@ final class CohereLiveTranscriber: @unchecked Sendable {
             }
             try Task.checkCancellation()
             if let failure = lock.withLock({ failure }) { throw failure }
-            let words = try await lastWords()
-            return LocalTranscriptCleaner.healBoundarySplits(words.map(\.text).joined(separator: " "))
+            return Self.text(try await lastWords())
         } onCancel: {
             self.cancel()
         }
@@ -185,11 +196,33 @@ final class CohereLiveTranscriber: @unchecked Sendable {
         }
     }
 
-    /// Último frame que podría llevar voz, sin fiarse del pico: ante la duda se transcribe.
-    private func lastAudibleFrame() -> Int {
-        let start = max(windowStart, committedEnd)
-        guard start < energies.count else { return -1 }
-        return energies[start...].lastIndex { $0 > Self.silenceFloor } ?? -1
+    /// Si desde ese frame puede haber alguna palabra, aunque sea en voz baja. Toda palabra lleva una
+    /// vocal, que tiene tono; una respiración o el clic de la tecla no, y no obligan a transcribir otra vez.
+    private func mayHaveWords(from frame: Int) -> Bool {
+        let audible = energies.indices.dropFirst(frame).filter { energies[$0] > Self.silenceFloor }
+        let loud = audible.filter { energies[$0] > Self.silenceRatio * peak }
+        return loud.count > Self.longestClickFrames || audible.count > Self.longestBreathFrames
+            || audible.contains(where: isVoiced)
+    }
+
+    /// Si el sonido se repite a un ritmo de entre 80 y 350 Hz, como la voz.
+    private func isVoiced(_ frame: Int) -> Bool {
+        let middle = (frame - firstStoredFrame) * Self.frameSamples
+        let start = max(0, middle - Self.frameSamples / 2), end = min(samples.count, middle + Self.frameSamples * 3 / 2)
+        // Al cancelar se suelta el audio, pero no los niveles.
+        guard start < end else { return false }
+        let window = samples[start..<end].map(Float.init)
+        let mean = window.reduce(0, +) / Float(window.count)
+        let wave = window.map { $0 - mean }
+        return stride(from: Self.sampleRate / 350, through: min(Self.sampleRate / 80, wave.count / 2), by: 2).contains { lag in
+            var product: Float = 0, early: Float = 0, late: Float = 0
+            for index in 0..<(wave.count - lag) {
+                product += wave[index] * wave[index + lag]
+                early += wave[index] * wave[index]
+                late += wave[index + lag] * wave[index + lag]
+            }
+            return product > Self.voicedCorrelation * (early * late).squareRoot()
+        }
     }
 
     private func advance() {
@@ -207,9 +240,16 @@ final class CohereLiveTranscriber: @unchecked Sendable {
             // Un borrador que se quedó muy atrás no puede cortar antes de lo ya cerrado.
             guard draft.isWhole, cut > committedEnd else { return startDraft(whole: true) }
             commit(draft, at: cut)
-        } else if (silence >= Self.draftPauseFrames && fresh > Self.minimumNewFrames) || fresh > Self.refreshFrames {
+        } else if (silence >= Self.draftPauseFrames && (fresh > Self.minimumNewFrames || missesEnding)) || fresh > Self.refreshFrames {
             startDraft(whole: false)
         }
+    }
+
+    /// Si el borrador se cortó al acabar de hablar y aún sonaba algo. Se completa en la pausa: al
+    /// soltar habría que transcribirlo igual. Pasada la pausa que cierra, lo que suene es ruido de fondo.
+    private var missesEnding: Bool {
+        guard let draft else { return false }
+        return draft.endFrame < lastSpeechFrame + Self.closingPauseFrames && mayHaveWords(from: draft.endFrame)
     }
 
     /// El hueco más largo entre las últimas palabras que ya tienen margen detrás. Si no hay
@@ -251,6 +291,12 @@ final class CohereLiveTranscriber: @unchecked Sendable {
             samples.removeFirst(removable)
             firstStoredFrame = windowStart
         }
+    }
+
+    private func newlySettledText() -> String? {
+        guard onSettled != nil, !isClosed, committedEnd > announcedEnd else { return nil }
+        announcedEnd = committedEnd
+        return Self.text(committed)
     }
 
     /// Lo ya cerrado más lo que suena desde el corte.
@@ -297,21 +343,22 @@ final class CohereLiveTranscriber: @unchecked Sendable {
 
     /// El final que le falta al borrador, si compensa frente a la ventana entera.
     private func nextRequest() -> Request {
-        guard let draft, frameCount - windowStart >= Self.minimumTailWindowFrames else { return wholeWindow }
-        let latest = draft.endFrame - Self.tailOverlapFrames.shortest
-        let earliest = max(windowStart, draft.endFrame - Self.tailOverlapFrames.longest)
+        guard let draft else { return wholeWindow }
+        let latest = min(draft.endFrame - Self.shortestTailOverlapFrames, frameCount - Self.minimumTailWindowFrames)
+        let earliest = max(windowStart, latest - 50)
         guard latest > earliest else { return wholeWindow }
         let start = quietestFrame(in: earliest..<latest)
-        // Se unen en el silencio más claro de lo repetido, lejos de los dos bordes.
-        let cut = quietestFrame(in: (start + 40)..<(draft.endFrame - 20))
+        // Se unen pronto, en el silencio más claro: lo repetido se oye mejor ahora, con lo que viene detrás.
+        let cut = quietestFrame(in: (start + 40)..<min(start + 140, draft.endFrame - 20))
         // Un correo o una web es una sola palabra de varios segundos. Si la unión cae dentro, sale
         // repetida o a medias: se vuelve a transcribir entera.
         if let long = draft.words.first(where: {
             $0.end - $0.start > 1 && $0.start < Self.seconds(cut) && $0.end > Self.seconds(cut)
         }) {
             let first = Int(long.start * Double(Self.sampleRate / Self.frameSamples))
-            guard first - 25 > windowStart else { return wholeWindow }
-            let start = quietestFrame(in: max(windowStart, first - 100)..<(first - 25))
+            let latest = min(first - 25, latest)
+            guard latest > windowStart else { return wholeWindow }
+            let start = quietestFrame(in: max(windowStart, latest - 75)..<latest)
             return Request(startFrame: start, base: draft.words, cut: long.start)
         }
         return Request(startFrame: start, base: draft.words, cut: Self.seconds(cut))
@@ -329,28 +376,31 @@ final class CohereLiveTranscriber: @unchecked Sendable {
     // MARK: - Resultados
 
     private func complete(_ finished: Job, with result: Result<[TimedWord], Error>) {
-        lock.withLock {
+        let settled: String? = lock.withLock {
             // `finish` y el aviso del propio trabajo pueden llegar los dos: vale el primero.
-            guard job?.id == finished.id else { return }
+            guard job?.id == finished.id else { return nil }
             job = nil
             switch result {
             case let .failure(error):
                 if !(error is CancellationError) { failure = error }
+                return nil
             case let .success(words):
                 draft = Draft(endFrame: finished.endFrame, words: words, isWhole: finished.isWhole)
                 advance()
+                return newlySettledText()
             }
         }
+        if let settled { onSettled?(settled) }
+    }
+
+    private static func text(_ words: [TimedWord]) -> String {
+        LocalTranscriptCleaner.healBoundarySplits(words.map(\.text).joined(separator: " "))
     }
 
     private func lastWords() async throws -> [TimedWord] {
         let (reusable, request, window): ([TimedWord]?, Request, [Int16]) = lock.withLock {
-            let audible = lastAudibleFrame()
-            if audible < 0 {
-                return (committed, wholeWindow, [])
-            }
-            if let draft, draft.endFrame > audible {
-                return (join(draft.words), wholeWindow, [])
+            if !mayHaveWords(from: draft?.endFrame ?? max(windowStart, committedEnd)) {
+                return (draft.map { join($0.words) } ?? committed, wholeWindow, [])
             }
             let request = nextRequest()
             return (nil, request, audio(from: request.startFrame))

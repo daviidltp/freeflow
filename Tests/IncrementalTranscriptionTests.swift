@@ -100,14 +100,21 @@ enum IncrementalTranscriptionTests {
 
         // Solo se gasta una limpieza de más si quedan tokens de sobra en el último minuto.
         let now = Date()
-        func response(remaining: Int) -> HTTPURLResponse {
-            HTTPURLResponse(url: URL(string: "https://api.groq.com")!, statusCode: 200, httpVersion: nil,
-                            headerFields: ["x-ratelimit-remaining-tokens": String(remaining)])!
+        func response(remaining: Int, requests: Int = 90) -> HTTPURLResponse {
+            HTTPURLResponse(url: URL(string: "https://api.groq.com")!, statusCode: 200, httpVersion: nil, headerFields: [
+                "x-ratelimit-remaining-tokens": String(remaining), "x-ratelimit-remaining-requests": String(requests),
+            ])!
         }
-        CleanupTokenBudget.record(response(remaining: 1_500), now: now)
+        // Las últimas peticiones del día se guardan para cuando hacen falta al soltar.
+        CleanupTokenBudget.record(response(remaining: 7_000, requests: 5), model: "qwen", now: now)
+        CleanupTokenBudget.record(response(remaining: 7_000, requests: 90), model: "gpt", now: now)
+        TestSupport.expect(!CleanupTokenBudget.hasRoomForExtraCleanup(now: now.addingTimeInterval(600)), "last requests of the day")
+        CleanupTokenBudget.record(response(remaining: 7_000, requests: 0), model: "qwen", now: now)
+        TestSupport.expect(CleanupTokenBudget.hasRoomForExtraCleanup(now: now), "a spent model leaves the other one")
+        CleanupTokenBudget.record(response(remaining: 1_500), model: "gpt", now: now)
         TestSupport.expect(!CleanupTokenBudget.hasRoomForExtraCleanup(now: now.addingTimeInterval(10)), "low budget")
         TestSupport.expect(CleanupTokenBudget.hasRoomForExtraCleanup(now: now.addingTimeInterval(61)), "budget refills")
-        CleanupTokenBudget.record(response(remaining: 7_000), now: now)
+        CleanupTokenBudget.record(response(remaining: 7_000), model: "gpt", now: now)
         TestSupport.expect(CleanupTokenBudget.hasRoomForExtraCleanup(now: now), "plenty of budget")
 
         // Cuándo se repite una petición lenta (solo ante atascos reales para ahorrar cuota).

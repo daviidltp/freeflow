@@ -29,6 +29,12 @@ enum LocalCohereTests {
         (0..<Int(seconds * Double(rate))).map { Int16(amplitude * sin(Double($0) * 0.2)) }
     }
 
+    /// Ruido sin tono: una respiración o el clic de la tecla.
+    private static func breath(_ seconds: Double, amplitude: Int) -> [Int16] {
+        var generator = SystemRandomNumberGenerator()
+        return (0..<Int(seconds * Double(rate))).map { _ in Int16(Int.random(in: -amplitude...amplitude, using: &generator)) }
+    }
+
     private static func silence(_ seconds: Double) -> [Int16] {
         Array(repeating: 20, count: Int(seconds * Double(rate)))
     }
@@ -340,10 +346,10 @@ enum LocalCohereTests {
     private static func testLiveTranscriber() async {
         // Si callas antes de soltar, el borrador ya está hecho: soltar no transcribe nada más.
         let ready = SampleCounts()
-        let paused = CohereLiveTranscriber(language: "es") { samples, _ in
+        let paused = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
             ready.append(samples.count)
             return words("Hola, ¿qué tal?")
-        }
+        })
         await dictate(speech(2.0) + silence(0.5), to: paused)
         let callsBeforeRelease = ready.values.count
         let text1 = try? await paused.finish()
@@ -352,35 +358,37 @@ enum LocalCohereTests {
 
         // Si sueltas hablando, transcribe la ventana entera, sin perder el final.
         let live = SampleCounts()
-        let interrupted = CohereLiveTranscriber(language: "es") { samples, _ in
+        let interrupted = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
             live.append(samples.count)
             return words("Todo")
-        }
+        })
         await dictate(speech(1.5), to: interrupted)
         _ = try? await interrupted.finish()
         TestSupport.expectEqual(live.values.last, Int(1.5 * Double(rate)))
 
-        // Con un borrador hecho, al soltar solo se transcribe lo nuevo y unos segundos de antes.
+        // Con un borrador hecho, al soltar se transcribe lo nuevo con 5 o 6 segundos de contexto: con
+        // menos se oye mal el final, y con toda la ventana se espera de más.
         let endings = SampleCounts()
-        let extended = CohereLiveTranscriber(language: "es") { samples, _ in
+        let extended = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
             endings.append(samples.count)
             return words(Array(repeating: "ya", count: samples.count * 2 / rate).joined(separator: " "))
-        }
-        await dictate(speech(8.0) + silence(0.2), to: extended)
+        })
+        await dictate(speech(10.0) + silence(0.2), to: extended)
         try? await Task.sleep(nanoseconds: 50_000_000)
         await dictate(speech(1.0), to: extended)
         _ = try? await extended.finish()
-        TestSupport.expect((endings.values.last ?? .max) <= 5 * rate, "releasing must not redo the whole window")
+        let ending = endings.values.last ?? .max
+        TestSupport.expect(ending >= 5 * rate && ending <= 6 * rate, "the ending needs context, but not the whole window")
 
         // Un correo es una sola palabra larga: si la unión cae dentro, no sale dos veces.
         let email = SampleCounts()
-        let spelled = CohereLiveTranscriber(language: "es") { samples, _ in
+        let spelled = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
             email.append(samples.count)
             let seconds = Double(samples.count) / Double(rate)
             // El audio siempre acaba dentro del correo, que empezó en el segundo 3.
             let start = email.values.count < 2 ? 3 : max(0, 3 - (8.4 - seconds))
             return [TimedWord(text: start > 0 ? "ana@budky.app" : "budky.app", start: start, end: seconds)]
-        }
+        })
         await dictate(speech(7.0) + silence(0.2), to: spelled)
         try? await Task.sleep(nanoseconds: 50_000_000)
         await dictate(speech(1.2), to: spelled)
@@ -389,10 +397,10 @@ enum LocalCohereTests {
 
         // Hablando sin parar, cada petición sigue siendo corta y no se pierde ni se repite nada.
         let long = SampleCounts()
-        let endless = CohereLiveTranscriber(language: "es") { samples, _ in
+        let endless = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
             long.append(samples.count)
             return words(Array(repeating: "ya", count: samples.count * 2 / rate).joined(separator: " "))
-        }
+        })
         await dictate(speech(60), to: endless)
         let text2 = try? await endless.finish()
         TestSupport.expect(long.values.allSatisfy { $0 <= 20 * rate }, "every request stays short")
@@ -400,9 +408,9 @@ enum LocalCohereTests {
         TestSupport.expect((114...126).contains(count), "expected about 120 words, got \(count)")
 
         // Tras una pausa que cierra la frase, un final dicho en voz baja también se transcribe.
-        let murmured = CohereLiveTranscriber(language: "es") { samples, _ in
+        let murmured = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
             words(Array(repeating: "ya", count: samples.count * 2 / rate).joined(separator: " "))
-        }
+        })
         await dictate(speech(9.0, amplitude: 10_000) + silence(1.0), to: murmured)
         try? await Task.sleep(nanoseconds: 50_000_000)
         await dictate(speech(2.0, amplitude: 400), to: murmured)
@@ -410,21 +418,90 @@ enum LocalCohereTests {
         let spoken = text5?.split(separator: " ").count ?? 0
         TestSupport.expect(spoken >= 23, "a quiet ending must not be lost, got \(spoken) words")
 
+        // El clic de la tecla al soltar no es voz: el borrador que ya estaba hecho sigue valiendo.
+        let clicked = SampleCounts()
+        let pressed = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
+            clicked.append(samples.count)
+            return words("Hola, ¿qué tal?")
+        })
+        await dictate(speech(2.0) + silence(0.5), to: pressed)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let callsBeforeClick = clicked.values.count
+        await dictate(breath(0.1, amplitude: 2_500), to: pressed)
+        _ = try? await pressed.finish()
+        TestSupport.expectEqual(clicked.values.count, callsBeforeClick)
+
+        // Si el borrador se cortó con la última palabra a medias, la pausa lo completa: al soltar ya está.
+        let clipped = SampleCounts()
+        let prompt = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
+            clipped.append(samples.count)
+            return words("Hola, ¿qué tal?")
+        })
+        await dictate(speech(2.6, amplitude: 10_000) + speech(0.3, amplitude: 400) + silence(0.4), to: prompt)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let callsInPause = clipped.values.count
+        _ = try? await prompt.finish()
+        TestSupport.expectEqual(clipped.values.count, callsInPause)
+
+        // Ni una respiración. Algo más largo sí se transcribe: puede ser una palabra susurrada.
+        let breaths = SampleCounts()
+        let breathy = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
+            breaths.append(samples.count)
+            return words("Hola, ¿qué tal?")
+        })
+        await dictate(speech(2.0, amplitude: 10_000) + silence(0.5), to: breathy)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let callsBeforeBreath = breaths.values.count
+        await dictate(breath(0.14, amplitude: 900) + silence(0.2), to: breathy)
+        _ = try? await breathy.finish()
+        TestSupport.expectEqual(breaths.values.count, callsBeforeBreath)
+
+        let whispers = SampleCounts()
+        let whispered = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
+            whispers.append(samples.count)
+            return words("Hola, no")
+        })
+        await dictate(speech(2.0, amplitude: 10_000) + silence(0.5), to: whispered)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let callsBeforeWhisper = whispers.values.count
+        await dictate(breath(0.18, amplitude: 900) + silence(0.2), to: whispered)
+        _ = try? await whispered.finish()
+        TestSupport.expectEqual(whispers.values.count, callsBeforeWhisper + 1)
+
+        // Una palabra corta justo antes de soltar sí se transcribe.
+        let brief = SampleCounts()
+        let shortWord = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
+            brief.append(samples.count)
+            return words("Hola, sí")
+        })
+        await dictate(speech(2.0) + silence(0.5), to: shortWord)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let callsBeforeWord = brief.values.count
+        await dictate(speech(0.2), to: shortWord)
+        _ = try? await shortWord.finish()
+        TestSupport.expectEqual(brief.values.count, callsBeforeWord + 1)
+
+        // Cancelar a la vez que se termina no cierra la app.
+        let dropped = CohereLiveTranscriber(language: "es", transcribeChunk: { _, _ in words("Hola") })
+        await dictate(speech(1.0) + silence(0.3) + speech(0.5), to: dropped)
+        dropped.cancel()
+        _ = try? await dropped.finish()
+
         // Con ruido y sin palabras la ventana tampoco crece sin tope.
         let noise = SampleCounts()
-        let wordless = CohereLiveTranscriber(language: "es") { samples, _ in
+        let wordless = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
             noise.append(samples.count)
             return []
-        }
+        })
         await dictate(speech(60), to: wordless)
         _ = try? await wordless.finish()
         TestSupport.expect(noise.values.allSatisfy { $0 <= 20 * rate }, "noise must not grow the window")
 
         // Un borrador lento y ya inútil se corta al soltar: no hay que esperarlo.
-        let slow = CohereLiveTranscriber(language: "es") { samples, _ in
+        let slow = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
             if samples.count < 3 * rate { try await Task.sleep(nanoseconds: 5_000_000_000) }
             return words("Entero")
-        }
+        })
         await dictate(speech(2.0) + silence(0.3) + speech(2.0), to: slow)
         let start = ContinuousClock.now
         let text3 = try? await slow.finish()
@@ -432,7 +509,7 @@ enum LocalCohereTests {
         TestSupport.expect(ContinuousClock.now - start < .seconds(2), "a stale draft must not delay the text")
 
         // Si el motor falla, el error llega a la app para que use la reserva.
-        let broken = CohereLiveTranscriber(language: "es") { _, _ in throw FakeCohereError() }
+        let broken = CohereLiveTranscriber(language: "es", transcribeChunk: { _, _ in throw FakeCohereError() })
         await dictate(speech(1.0) + silence(0.3), to: broken)
         do {
             _ = try await broken.finish()
@@ -443,10 +520,10 @@ enum LocalCohereTests {
 
         // Solo silencio: ni una llamada.
         let quiet = SampleCounts()
-        let nothing = CohereLiveTranscriber(language: "es") { samples, _ in
+        let nothing = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
             quiet.append(samples.count)
             return words("Gracias.")
-        }
+        })
         await dictate(silence(2.0), to: nothing)
         let text4 = try? await nothing.finish()
         TestSupport.expectEqual(text4, "")

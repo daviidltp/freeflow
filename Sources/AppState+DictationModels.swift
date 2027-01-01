@@ -99,6 +99,7 @@ extension AppState {
             preserveExactWording = false
             objectWillChange.send()
             DictationReview.isEnabled = enabled
+            if !enabled { cancelLiveDictationReview() }
         } else {
             preserveExactWording = !enabled
         }
