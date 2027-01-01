@@ -431,6 +431,18 @@ enum LocalCohereTests {
         _ = try? await pressed.finish()
         TestSupport.expectEqual(clicked.values.count, callsBeforeClick)
 
+        // Si el borrador se cortó con la última palabra a medias, la pausa lo completa: al soltar ya está.
+        let clipped = SampleCounts()
+        let prompt = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in
+            clipped.append(samples.count)
+            return words("Hola, ¿qué tal?")
+        })
+        await dictate(speech(2.6, amplitude: 10_000) + speech(0.3, amplitude: 400) + silence(0.4), to: prompt)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let callsInPause = clipped.values.count
+        _ = try? await prompt.finish()
+        TestSupport.expectEqual(clipped.values.count, callsInPause)
+
         // Ni una respiración. Algo más largo sí se transcribe: puede ser una palabra susurrada.
         let breaths = SampleCounts()
         let breathy = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in

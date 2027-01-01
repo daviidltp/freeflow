@@ -240,9 +240,16 @@ final class CohereLiveTranscriber: @unchecked Sendable {
             // Un borrador que se quedó muy atrás no puede cortar antes de lo ya cerrado.
             guard draft.isWhole, cut > committedEnd else { return startDraft(whole: true) }
             commit(draft, at: cut)
-        } else if (silence >= Self.draftPauseFrames && fresh > Self.minimumNewFrames) || fresh > Self.refreshFrames {
+        } else if (silence >= Self.draftPauseFrames && (fresh > Self.minimumNewFrames || missesEnding)) || fresh > Self.refreshFrames {
             startDraft(whole: false)
         }
+    }
+
+    /// Si el borrador se cortó al acabar de hablar y aún sonaba algo. Se completa en la pausa: al
+    /// soltar habría que transcribirlo igual. Pasada la pausa que cierra, lo que suene es ruido de fondo.
+    private var missesEnding: Bool {
+        guard let draft else { return false }
+        return draft.endFrame < lastSpeechFrame + Self.closingPauseFrames && mayHaveWords(from: draft.endFrame)
     }
 
     /// El hueco más largo entre las últimas palabras que ya tienen margen detrás. Si no hay

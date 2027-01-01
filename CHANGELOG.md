@@ -10,7 +10,7 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 
 ## [Sin publicar]
 
-- El texto se pega mucho antes al terminar de dictar con Cohere. El repaso con IA se pide mientras hablas y solo si el texto tiene algo que corregir; una respiración o el clic de la tecla ya no obligan a transcribir otra vez; y el historial y las estadísticas se guardan después de pegar.
+- El texto se pega mucho antes al terminar de dictar con Cohere. El repaso con IA se pide mientras hablas y solo si el texto tiene algo que corregir; una respiración o el clic de la tecla ya no obligan a transcribir otra vez; si haces una pausa antes de soltar, el final se completa en ella; y el historial y las estadísticas se guardan después de pegar.
 - El final del dictado se oye mejor: se transcribe siempre con al menos 5 segundos de contexto.
 
 ## [1.5.0] - 2026-12-26
