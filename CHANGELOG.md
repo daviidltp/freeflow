@@ -8,6 +8,11 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - `MINOR` changes add user-visible features and improvements.
 - `PATCH` changes fix bugs, polish existing behavior, or make small internal improvements.
 
+## [Sin publicar]
+
+- El texto se pega mucho antes al terminar de dictar con Cohere. El repaso con IA se pide mientras hablas y solo si el texto tiene algo que corregir; una respiración o el clic de la tecla ya no obligan a transcribir otra vez; y el historial y las estadísticas se guardan después de pegar.
+- El final del dictado se oye mejor: se transcribe siempre con al menos 5 segundos de contexto.
+
 ## [1.5.0] - 2026-12-26
 
 Primera versión para Mac de este fork con instalador: firmada y notarizada por Apple. Se salta la 1.4.0 para no confundirla con la del FreeFlow original.

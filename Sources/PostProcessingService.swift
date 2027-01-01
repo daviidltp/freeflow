@@ -207,6 +207,7 @@ Behavior:
         let (data, response) = try await transport(request)
         guard let http = response as? HTTPURLResponse else { throw PostProcessingError.invalidResponse("No HTTP response") }
         GroqUsageStore.shared.record(cleanup: http, host: URL(string: baseURL)?.host, model: model)
+        CleanupTokenBudget.record(http)
         if http.statusCode == 429 {
             let cooldown = LLMCooldownManager.rateLimitCooldown(from: http)
             await LLMCooldownManager.shared.setCooldown(
@@ -1005,24 +1006,30 @@ Model: \(model)
     }
 }
 
-/// Tokens por minuto que le quedan a la limpieza según la última respuesta de Groq
-/// (`x-ratelimit-remaining-tokens`). El plan gratuito da 8000 por minuto y cada
-/// limpieza gasta unos 1000, así que una limpieza de más solo se lanza si sobran.
+/// Lo que le queda a la limpieza según la última respuesta de Groq: tokens de este minuto
+/// (`x-ratelimit-remaining-tokens`) y peticiones del día (`x-ratelimit-remaining-requests`). El plan
+/// gratuito da 8000 tokens por minuto y cada limpieza gasta unos 1000, así que una limpieza de más
+/// solo se lanza si sobran; las últimas del día se guardan para las que hacen falta al soltar.
 enum CleanupTokenBudget {
     static let minimumRemainingForExtraCleanup = 3_000
+    static let minimumRequestsForExtraCleanup = 10
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var last: (remaining: Int, at: Date)?
+    nonisolated(unsafe) private static var last: (remaining: Int, requests: Int, at: Date)?
 
     static func record(_ response: HTTPURLResponse, now: Date = Date()) {
         guard let text = response.value(forHTTPHeaderField: "x-ratelimit-remaining-tokens"),
               let remaining = Int(text) else { return }
-        lock.withLock { last = (remaining, now) }
+        let requests = response.value(forHTTPHeaderField: "x-ratelimit-remaining-requests").flatMap(Int.init)
+        lock.withLock { last = (remaining, requests ?? .max, now) }
     }
 
     static func hasRoomForExtraCleanup(now: Date = Date()) -> Bool {
         lock.withLock {
-            guard let last, now.timeIntervalSince(last.at) < 60 else { return true }
-            return last.remaining >= minimumRemainingForExtraCleanup
+            guard let last else { return true }
+            let age = now.timeIntervalSince(last.at)
+            // Las del día vuelven de una en una, cada cuarto de hora: una lectura baja vale una hora.
+            if last.requests < minimumRequestsForExtraCleanup, age < 3_600 { return false }
+            return last.remaining >= minimumRemainingForExtraCleanup || age >= 60
         }
     }
 }

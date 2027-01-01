@@ -187,9 +187,9 @@ final class LocalCohereEngine: ObservableObject, @unchecked Sendable {
     func transcribe(fileURL: URL, language: String?) async throws -> String {
         let samples = try Self.readSamples(fileURL)
         guard !samples.isEmpty else { return "" }
-        let transcriber = CohereLiveTranscriber(language: language) { samples, language in
+        let transcriber = CohereLiveTranscriber(language: language, transcribeChunk: { samples, language in
             try await self.transcribe(samples: samples, language: language)
-        }
+        })
         return try await transcriber.transcribeWhole(samples)
     }
 

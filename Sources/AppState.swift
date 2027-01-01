@@ -650,6 +650,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var liveSessionContextBridge: LiveSessionContextBridge?
     private var incrementalTranscriber: IncrementalTranscriber?
     private var cohereIncrementalTranscriber: CohereLiveTranscriber?
+    private var liveDictationReview: LiveDictationReview?
     private var automaticTerminationDisabled = false
     private var activeAudioInterruption: ActiveAudioInterruption?
     private var pendingOverlayDismissToken: UUID?
@@ -2929,6 +2930,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
             : (text, .postProcessingSucceeded, "Model: local-clean\n\n[LocalClean]\nCleaned on-device without LLM call.")
     }
 
+    /// Lo que recibe el repaso con IA a partir del texto ya limpio de Cohere.
+    private nonisolated static func textToReview(_ cleaned: String) -> String {
+        DictationFormat.numberedList(
+            LocalTextFinisher.applySpokenBreaks(VocabularyReplacements.applyStored(cleaned))
+        )
+    }
+
     /// Texto final de un dictado de Cohere, o `nil` si hace falta la limpieza completa del LLM. No
     /// sale del Mac salvo que esté encendido el repaso con IA.
     private func finishLocally(
@@ -2937,7 +2945,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         appName: String?,
         bundleIdentifier: String?,
         windowTitle: String?,
-        reviewer: PostProcessingService
+        reviewer: PostProcessingService,
+        liveReview: LiveDictationReview? = nil
     ) async -> (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String)? {
         guard case .dictation = intent,
               !transcript.isEmpty,
@@ -2949,13 +2958,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return finishHeard(transcript, style: choice.style, cleanup: choice.cleanup)
         }
         let vocabulary = VocabularyMatcher.parseTerms(from: customVocabulary)
-        let local = DictationFormat.numberedList(
-            LocalTextFinisher.applySpokenBreaks(VocabularyReplacements.applyStored(transcript))
-        )
+        let local = Self.textToReview(transcript)
         var reviewed: (text: String, model: String)?
         if !preserveExactWording, DictationReview.isEnabled,
            local.split(whereSeparator: \.isWhitespace).count >= DictationReview.minimumWords {
-            reviewed = await reviewer.review(local, vocabulary: vocabulary)
+            if let liveReview {
+                reviewed = await liveReview.finish(local)
+            } else {
+                reviewed = await reviewer.review(local, vocabulary: vocabulary)
+            }
         }
         return (
             LocalTextFinisher.finish(reviewed?.text ?? local, style: choice.style, vocabulary: vocabulary),
@@ -3198,6 +3209,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
             self.incrementalTranscriber = nil
             let activeCohereIncremental = self.cohereIncrementalTranscriber
             self.cohereIncrementalTranscriber = nil
+            let activeLiveReview = self.liveDictationReview
+            self.liveDictationReview = nil
             let activeDeepgramRealtime = self.deepgramRealtimeService
             self.deepgramRealtimeService = nil
             let activeLiveCleaner = self.liveSpeculativeCleaner
@@ -3211,6 +3224,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
             guard let fileURL else {
                 activeIncremental?.cancel()
                 activeCohereIncremental?.cancel()
+                if let activeLiveReview { Task { await activeLiveReview.cancel() } }
                 activeDeepgramRealtime?.cancel()
                 if let activeContextBridge { Task { await activeContextBridge.cancel() } }
                 if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
@@ -3227,6 +3241,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
             guard self.isTranscribing else {
                 activeIncremental?.cancel()
                 activeCohereIncremental?.cancel()
+                if let activeLiveReview { Task { await activeLiveReview.cancel() } }
                 activeDeepgramRealtime?.cancel()
                 if let activeContextBridge { Task { await activeContextBridge.cancel() } }
                 if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
@@ -3265,6 +3280,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
                 activeIncremental?.cancel()
                 activeCohereIncremental?.cancel()
+                if let activeLiveReview { Task { await activeLiveReview.cancel() } }
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
                 self.refreshAvailableMicrophonesIfNeeded()
@@ -3278,6 +3294,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     if let activeLiveCleaner { Task { await activeLiveCleaner.cancel() } }
                     activeIncremental?.cancel()
                     activeCohereIncremental?.cancel()
+                    if let activeLiveReview { Task { await activeLiveReview.cancel() } }
                 }
                 do {
                     let transcriptionService = try self.makeTranscriptionService()
@@ -3428,7 +3445,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         appName: appContext.appName,
                         bundleIdentifier: appContext.bundleIdentifier,
                         windowTitle: appContext.windowTitle,
-                        reviewer: postProcessingService
+                        reviewer: postProcessingService,
+                        liveReview: activeLiveReview
                     ) {
                         assistCleanup.cancel()
                         assisted = false
@@ -3554,18 +3572,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         return (activeIncremental?.effectiveTranscriptionModel ?? transcriptionService.effectiveTranscriptionModel)
                             + (assisted ? "+parakeet" : "")
                     }()
-                    DictationTimingLog.append(
-                        screenAnalysis: ScreenAnalysisPreference.load(from: .standard),
-                        app: appContext.appName,
-                        audioSeconds: recordedSeconds,
-                        words: dictatedText.split(whereSeparator: { $0.isWhitespace }).count,
-                        transcriptionModel: loggedTranscriptionModel,
-                        cleanupModel: DictationTimingLog.model(fromDebugPrompt: result.prompt),
-                        transcription: timingStart.duration(to: timingTranscribed),
-                        contextWait: timingContextStart.duration(to: timingContextEnd),
-                        postProcessing: timingContextEnd.duration(to: timingDone),
-                        total: timingStart.duration(to: timingDone)
-                    )
                     await MainActor.run {
                         guard self.transcriptionID == sessionID, self.isTranscribing else { return }
                         self.lastContextSummary = appContext.contextSummary
@@ -3590,16 +3596,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.lastRawTranscript = trimmedRawTranscript
                         self.lastPostProcessedTranscript = trimmedFinalTranscript
                         self.lastPostProcessingStatus = processingStatus
-                        self.recordPipelineHistoryEntry(
-                            rawTranscript: trimmedRawTranscript,
-                            postProcessedTranscript: trimmedFinalTranscript,
-                            postProcessingPrompt: result.prompt,
-                            systemPrompt: Self.resolvedSystemPrompt(self.customSystemPrompt),
-                            context: appContext,
-                            processingStatus: processingStatus,
-                            intent: sessionIntent,
-                            audioFileName: savedAudioFile?.fileName
-                        )
                         self.transcriptionTask = nil
                         self.transcribingAudioFileName = nil
                         self.lastTranscript = trimmedFinalTranscript
@@ -3639,6 +3635,31 @@ final class AppState: ObservableObject, @unchecked Sendable {
                                 useOriginalField: useOriginalFieldInsertion
                             )
                         }
+                        let timingPasted = ContinuousClock.now
+
+                        // Guardar el historial y las estadísticas tarda más cuantos más dictados hay: después de pegar.
+                        self.recordPipelineHistoryEntry(
+                            rawTranscript: trimmedRawTranscript,
+                            postProcessedTranscript: trimmedFinalTranscript,
+                            postProcessingPrompt: result.prompt,
+                            systemPrompt: Self.resolvedSystemPrompt(self.customSystemPrompt),
+                            context: appContext,
+                            processingStatus: processingStatus,
+                            intent: sessionIntent,
+                            audioFileName: savedAudioFile?.fileName
+                        )
+                        DictationTimingLog.append(
+                            screenAnalysis: ScreenAnalysisPreference.load(from: .standard),
+                            app: appContext.appName,
+                            audioSeconds: recordedSeconds,
+                            words: dictatedText.split(whereSeparator: { $0.isWhitespace }).count,
+                            transcriptionModel: loggedTranscriptionModel,
+                            cleanupModel: DictationTimingLog.model(fromDebugPrompt: result.prompt),
+                            transcription: timingStart.duration(to: timingTranscribed),
+                            contextWait: timingContextStart.duration(to: timingContextEnd),
+                            postProcessing: timingContextEnd.duration(to: timingDone),
+                            total: timingStart.duration(to: timingPasted)
+                        )
 
                         self.audioRecorder.cleanup()
                         self.refreshAvailableMicrophonesIfNeeded()
@@ -3900,16 +3921,52 @@ final class AppState: ObservableObject, @unchecked Sendable {
         incrementalTranscriber = nil
         cohereIncrementalTranscriber?.cancel()
         cohereIncrementalTranscriber = nil
+        if let review = liveDictationReview {
+            liveDictationReview = nil
+            Task { await review.cancel() }
+        }
     }
 
     /// Transcribe en el Mac con Cohere Transcribe 2 mientras hablas, sin red ni cuota.
     private func startCohereIncrementalTranscription() {
         guard transcriptionEngine == .cohere else { return }
-        let transcriber = CohereLiveTranscriber(language: resolvedTranscriptionLanguage)
+        let review = makeLiveDictationReview()
+        let vocabulary = customVocabulary
+        let transcriber = CohereLiveTranscriber(language: resolvedTranscriptionLanguage, onSettled: review.map { review in
+            { @Sendable heard in
+                Task.detached(priority: .userInitiated) {
+                    let cleaned = VocabularyMatcher.apply(to: LocalTranscriptCleaner.clean(heard), vocabulary: vocabulary)
+                    await review.update(Self.textToReview(cleaned))
+                }
+            }
+        })
+        liveDictationReview = review
         cohereIncrementalTranscriber = transcriber
         audioRecorder.onRecordedSamples = { [weak transcriber] samples in
             transcriber?.append(samples)
         }
+    }
+
+    /// El repaso con IA que se adelanta mientras hablas, si este dictado lo va a usar.
+    private func makeLiveDictationReview() -> LiveDictationReview? {
+        let context = fallbackContextAtStop()
+        guard case .dictation = currentSessionIntent, DictationReview.isEnabled, !preserveExactWording,
+              localStyleChoice(
+                  appName: context.appName, bundleIdentifier: context.bundleIdentifier, windowTitle: context.windowTitle
+              )?.cleanup == .clean else { return nil }
+        let service = PostProcessingService(
+            apiKey: apiKey,
+            baseURL: apiBaseURL,
+            preferredModel: postProcessingModel,
+            preferredFallbackModel: postProcessingFallbackModel,
+            instructionExecutionGuardEnabled: instructionExecutionGuardEnabled
+        )
+        let vocabulary = VocabularyMatcher.parseTerms(from: customVocabulary)
+        return LiveDictationReview(
+            needsReview: { DictationReview.reasonToReview($0, vocabulary: vocabulary) != nil },
+            hasRoomForEarlyRequest: { CleanupTokenBudget.hasRoomForExtraCleanup() },
+            review: { await service.review($0, vocabulary: vocabulary) }
+        )
     }
 
     /// En la nube (sin streaming activo), transcribe por trozos mientras se habla para que al soltar solo quede el final.

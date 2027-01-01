@@ -40,7 +40,7 @@ enum LocalTranscriptCleaner {
     }
 
     private static let spaceBeforePunctuationRegex = try! NSRegularExpression(
-        pattern: #"\s+([,.;:?!])"#
+        pattern: #"\s+([,.;:?!])|(?<=[¿¡])\s+"#
     )
 
     private static let emailRegex = try! NSRegularExpression(pattern: #"[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+"#)

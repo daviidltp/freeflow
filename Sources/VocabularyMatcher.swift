@@ -145,6 +145,28 @@ enum VocabularyMatcher {
         }
     }
 
+    /// El primer término que puede estar en el texto mal oído. Un nombre suele salir en mayúscula
+    /// («Claudia»); en minúscula tiene que parecerse más («la noción» → «Notion»), o saltaría con «todo».
+    static func firstMisheard(of terms: [String], in text: String) -> String? {
+        let heard = tokenize(text).map { token in
+            (code: blurred(phoneticCode(token.raw)),
+             isName: token.raw.first!.isUppercase && !isSentenceStart(token.range.lowerBound, in: text))
+        }
+        return terms.first { term in
+            let sound = blurred(phoneticCode(term))
+            return (1...(term.split(separator: " ").count + 1)).contains { size in
+                heard.indices.dropLast(size - 1).contains { start in
+                    let window = heard[start..<(start + size)]
+                    let code = collapsed(window.map(\.code).joined())
+                    let minimum = window.contains(where: \.isName) ? 0.7 : 0.8
+                    // Con longitudes tan distintas no puede llegar: se ahorra la comparación.
+                    guard Double(2 * min(code.count, sound.count)) >= minimum * Double(code.count + sound.count) else { return false }
+                    return sequenceSimilarity(code, sound) >= minimum
+                }
+            }
+        }
+    }
+
     private static func isSentenceStart(_ position: String.Index, in text: String) -> Bool {
         text[..<position].last { !$0.isWhitespace || $0.isNewline }.map { $0.isNewline || ".…?!¿¡:«“\"".contains($0) } ?? true
     }

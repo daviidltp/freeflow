@@ -93,6 +93,38 @@ enum DictationReview {
         return new <= min(written.count / 2, max(3, written.count / 4)) ? cleaned : nil
     }
 
+    /// Qué hay en el texto que la IA podría mejorar, o `nil` si el Mac ya lo ha dejado igual que lo
+    /// dejaría ella. Ante la duda, la hay: saltarse un repaso útil pierde calidad; pedir uno de más, no.
+    static func reasonToReview(_ text: String, vocabulary: [String]) -> String? {
+        // Con varios temas separa párrafos.
+        if wordCount(text) > maximumPlainWords { return "largo" }
+        if AdaptiveCleanupRouter.containsFillerOrFormattingCue(text) { return "muletilla" }
+        for (reason, pattern) in reviewPatterns where pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
+            return reason
+        }
+        if text.filter({ $0 == "¿" }).count != text.filter({ $0 == "?" }).count
+            || text.filter({ $0 == "¡" }).count != text.filter({ $0 == "!" }).count { return "signos" }
+        let sentence = " \(words(text).joined(separator: " ")) "
+        let missing = vocabulary.filter { !sentence.contains(" \(words($0).joined(separator: " ")) ") }
+        let present = text.replacingOccurrences(
+            of: vocabulary.filter { !missing.contains($0) }.map(NSRegularExpression.escapedPattern).joined(separator: "|"),
+            with: "·", options: [.regularExpression, .caseInsensitive]
+        )
+        return VocabularyMatcher.firstMisheard(of: missing.filter { words($0).joined().count > 4 }, in: present).map { "suena a \($0)" }
+    }
+
+    private static let maximumPlainWords = 100
+    private static let reviewPatterns: [(String, NSRegularExpression)] = [
+        ("corrección", #"(?i)\b(?:perd[oó]n|espera|rectifico|corrijo|digo|mejor dicho|quiero decir|o sea|en realidad|borra eso|quita eso|olv[ií]dalo|m[aá]s bien|no no)\b|(?:^|[,.;:?!—-]\s*)no(?:[,.;…]|\s+(?:el|la|los|las|al?|en|del?|una?|con|por|para|es[ea]|est[ea]|mejor)\b)"#),
+        ("puntos suspensivos", #"\.\.|…"#),
+        ("cifra", #"(?i)\b(?:euros?|d[oó]lares?|por ciento|arroba|punto|guion|barra|diez|once|doce|trece|catorce|quince|dieci\w+|veinte|veinti\w+|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento|mil|millones|y media|y cuarto|menos cuarto)\b"#),
+        ("enumeración", #"(?i):[^.?!\n]*,[^.?!\n]*(?:,|\by\b)|\b(?:primero|segundo|tercero|uno,|[2-9][.)]\s)|\b(?:lista|pasos|tareas|cosas|motivos|puntos|opciones)\b[^.?!\n]*,[^.?!\n]*(?:,|\by\b)"#),
+        ("arranque", #"(?i)(?:^|[,.;?!¿]\s*)(?:bueno|o sea|a ver|es decir|digamos|pues nada|en plan)\b|\b(?:mejor|perd[oó]na?|rectifico)\b,?|\bvale(?:$|\.)|(?<!,)\s+vale\b"#),
+        ("mayúscula", #"(?:^|[.?!]\s+)[a-záéíóúñ]|[a-záéíóúñ,]\s+(?:O|Y|Pero|Que|No|Es|En|De|La|El|Los|Las|Un|Una|Se|Lo|Por|Con|Para|Si|Sí|Como|Cuando)\b|\b\p{Ll}+\p{Lu}"#),
+        ("sin cerrar", #"[^.?!]$|[,;]\s*$"#),
+        ("pregunta sin signos", #"(?:^|[.?!]\s+)(?:Qué|Cómo|Cuándo|Dónde|Quién|Cuál|Cuánt[oa]s?|Por qué)\b"#),
+    ].map { ($0.0, try! NSRegularExpression(pattern: $0.1)) }
+
     private static func words(_ text: String) -> [String] {
         text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es"))
             .split { !$0.isLetter && !$0.isNumber }.map(String.init)

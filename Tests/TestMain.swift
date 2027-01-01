@@ -29,6 +29,7 @@ struct FreeFlowTests {
         await IncrementalTranscriptionTests.runAsync()
         await TranscriptionServiceTests.run()
         await LiveSpeculativeCleanerTests.run()
+        await LiveDictationReviewTests.run()
         await LocalTranscriptionFallbackTests.run()
         await LocalCohereTests.run()
         await DictationModelsTests.run()
