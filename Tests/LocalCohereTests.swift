@@ -457,6 +457,12 @@ enum LocalCohereTests {
         _ = try? await shortWord.finish()
         TestSupport.expectEqual(brief.values.count, callsBeforeWord + 1)
 
+        // Cancelar a la vez que se termina no cierra la app.
+        let dropped = CohereLiveTranscriber(language: "es", transcribeChunk: { _, _ in words("Hola") })
+        await dictate(speech(1.0) + silence(0.3) + speech(0.5), to: dropped)
+        dropped.cancel()
+        _ = try? await dropped.finish()
+
         // Con ruido y sin palabras la ventana tampoco crece sin tope.
         let noise = SampleCounts()
         let wordless = CohereLiveTranscriber(language: "es", transcribeChunk: { samples, _ in

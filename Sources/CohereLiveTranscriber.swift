@@ -205,7 +205,10 @@ final class CohereLiveTranscriber: @unchecked Sendable {
     /// Si el sonido se repite a un ritmo de entre 80 y 350 Hz, como la voz.
     private func isVoiced(_ frame: Int) -> Bool {
         let middle = (frame - firstStoredFrame) * Self.frameSamples
-        let window = samples[max(0, middle - Self.frameSamples / 2)..<min(samples.count, middle + Self.frameSamples * 3 / 2)].map(Float.init)
+        let start = max(0, middle - Self.frameSamples / 2), end = min(samples.count, middle + Self.frameSamples * 3 / 2)
+        // Al cancelar se suelta el audio, pero no los niveles.
+        guard start < end else { return false }
+        let window = samples[start..<end].map(Float.init)
         let mean = window.reduce(0, +) / Float(window.count)
         let wave = window.map { $0 - mean }
         return stride(from: Self.sampleRate / 350, through: min(Self.sampleRate / 80, wave.count / 2), by: 2).contains { lag in
@@ -343,8 +346,9 @@ final class CohereLiveTranscriber: @unchecked Sendable {
             $0.end - $0.start > 1 && $0.start < Self.seconds(cut) && $0.end > Self.seconds(cut)
         }) {
             let first = Int(long.start * Double(Self.sampleRate / Self.frameSamples))
-            guard first - 25 > windowStart else { return wholeWindow }
-            let start = quietestFrame(in: max(windowStart, first - 100)..<(first - 25))
+            let latest = min(first - 25, latest)
+            guard latest > windowStart else { return wholeWindow }
+            let start = quietestFrame(in: max(windowStart, latest - 75)..<latest)
             return Request(startFrame: start, base: draft.words, cut: long.start)
         }
         return Request(startFrame: start, base: draft.words, cut: Self.seconds(cut))
