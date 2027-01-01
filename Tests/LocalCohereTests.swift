@@ -440,7 +440,7 @@ enum LocalCohereTests {
         await dictate(speech(2.0, amplitude: 10_000) + silence(0.5), to: breathy)
         try? await Task.sleep(nanoseconds: 50_000_000)
         let callsBeforeBreath = breaths.values.count
-        await dictate(breath(0.18, amplitude: 900) + silence(0.2), to: breathy)
+        await dictate(breath(0.14, amplitude: 900) + silence(0.2), to: breathy)
         _ = try? await breathy.finish()
         TestSupport.expectEqual(breaths.values.count, callsBeforeBreath)
 
@@ -452,7 +452,7 @@ enum LocalCohereTests {
         await dictate(speech(2.0, amplitude: 10_000) + silence(0.5), to: whispered)
         try? await Task.sleep(nanoseconds: 50_000_000)
         let callsBeforeWhisper = whispers.values.count
-        await dictate(breath(0.4, amplitude: 900) + silence(0.2), to: whispered)
+        await dictate(breath(0.18, amplitude: 900) + silence(0.2), to: whispered)
         _ = try? await whispered.finish()
         TestSupport.expectEqual(whispers.values.count, callsBeforeWhisper + 1)
 

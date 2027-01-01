@@ -625,7 +625,7 @@ Model: \(model)
             throw PostProcessingError.invalidResponse("No HTTP response")
         }
         GroqUsageStore.shared.record(cleanup: httpResponse, host: URL(string: baseURL)?.host, model: model)
-        CleanupTokenBudget.record(httpResponse)
+        CleanupTokenBudget.record(httpResponse, model: model)
 
         guard httpResponse.statusCode == 200 else {
             // For 429 responses, read how long the model is rate-limited from the headers so
@@ -1018,7 +1018,7 @@ enum CleanupTokenBudget {
     /// Cada modelo tiene su cuota diaria.
     nonisolated(unsafe) private static var daily: [String: (requests: Int, at: Date)] = [:]
 
-    static func record(_ response: HTTPURLResponse, model: String = "", now: Date = Date()) {
+    static func record(_ response: HTTPURLResponse, model: String, now: Date = Date()) {
         func count(_ header: String) -> Int? { response.value(forHTTPHeaderField: header).flatMap(Int.init) }
         lock.withLock {
             if let requests = count("x-ratelimit-remaining-requests") { daily[model] = (requests, now) }

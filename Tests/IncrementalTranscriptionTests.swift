@@ -111,10 +111,10 @@ enum IncrementalTranscriptionTests {
         TestSupport.expect(!CleanupTokenBudget.hasRoomForExtraCleanup(now: now.addingTimeInterval(600)), "last requests of the day")
         CleanupTokenBudget.record(response(remaining: 7_000, requests: 0), model: "qwen", now: now)
         TestSupport.expect(CleanupTokenBudget.hasRoomForExtraCleanup(now: now), "a spent model leaves the other one")
-        CleanupTokenBudget.record(response(remaining: 1_500), now: now)
+        CleanupTokenBudget.record(response(remaining: 1_500), model: "gpt", now: now)
         TestSupport.expect(!CleanupTokenBudget.hasRoomForExtraCleanup(now: now.addingTimeInterval(10)), "low budget")
         TestSupport.expect(CleanupTokenBudget.hasRoomForExtraCleanup(now: now.addingTimeInterval(61)), "budget refills")
-        CleanupTokenBudget.record(response(remaining: 7_000), now: now)
+        CleanupTokenBudget.record(response(remaining: 7_000), model: "gpt", now: now)
         TestSupport.expect(CleanupTokenBudget.hasRoomForExtraCleanup(now: now), "plenty of budget")
 
         // Cuándo se repite una petición lenta (solo ante atascos reales para ahorrar cuota).

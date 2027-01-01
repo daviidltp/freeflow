@@ -2827,6 +2827,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }?.original
     }
 
+    /// Si lo dicho hasta ahora puede acabar siendo una macro.
+    private func startsMacro(_ text: String) -> Bool {
+        let start = normalize(text)
+        return precomputedMacros.contains { $0.normalizedCommand.hasPrefix(start) }
+    }
+
     private enum TranscriptProcessingOutcome {
         case skippedEmptyRawTranscript
         case voiceMacro(command: String)
@@ -3921,10 +3927,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
         incrementalTranscriber = nil
         cohereIncrementalTranscriber?.cancel()
         cohereIncrementalTranscriber = nil
-        if let review = liveDictationReview {
-            liveDictationReview = nil
-            Task { await review.cancel() }
-        }
+        cancelLiveDictationReview()
+    }
+
+    func cancelLiveDictationReview() {
+        guard let review = liveDictationReview else { return }
+        liveDictationReview = nil
+        Task { await review.cancel() }
     }
 
     /// Transcribe en el Mac con Cohere Transcribe 2 mientras hablas, sin red ni cuota.
@@ -3952,7 +3961,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private func canReviewEarly(_ cleaned: String) -> Bool {
         guard isRecording, case .dictation = currentSessionIntent, DictationReview.isEnabled, !preserveExactWording,
               cleaned.split(whereSeparator: \.isWhitespace).count >= DictationReview.minimumWords,
-              findMatchingMacro(for: cleaned) == nil else { return false }
+              !startsMacro(cleaned) else { return false }
         let context = capturedContext ?? fallbackContextAtStop()
         return localStyleChoice(
             appName: context.appName, bundleIdentifier: context.bundleIdentifier, windowTitle: context.windowTitle
@@ -3962,18 +3971,25 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// El repaso con IA que se adelanta mientras hablas, si este dictado lo va a usar.
     private func makeLiveDictationReview() -> LiveDictationReview? {
         guard case .dictation = currentSessionIntent, DictationReview.isEnabled, !preserveExactWording else { return nil }
-        let service = PostProcessingService(
-            apiKey: apiKey,
-            baseURL: apiBaseURL,
-            preferredModel: postProcessingModel,
-            preferredFallbackModel: postProcessingFallbackModel,
-            instructionExecutionGuardEnabled: instructionExecutionGuardEnabled
-        )
         let vocabulary = VocabularyMatcher.parseTerms(from: customVocabulary)
         return LiveDictationReview(
             needsReview: { DictationReview.reasonToReview($0, vocabulary: vocabulary) != nil },
             hasRoomForEarlyRequest: { CleanupTokenBudget.hasRoomForExtraCleanup() },
-            review: { await service.review($0, vocabulary: vocabulary) }
+            review: { [weak self] text in
+                // Con el proveedor de ahora: se puede cambiar mientras hablas.
+                let service = await MainActor.run { [weak self] in
+                    self.map {
+                        PostProcessingService(
+                            apiKey: $0.apiKey,
+                            baseURL: $0.apiBaseURL,
+                            preferredModel: $0.postProcessingModel,
+                            preferredFallbackModel: $0.postProcessingFallbackModel,
+                            instructionExecutionGuardEnabled: $0.instructionExecutionGuardEnabled
+                        )
+                    }
+                }
+                return await service?.review(text, vocabulary: vocabulary)
+            }
         )
     }
 

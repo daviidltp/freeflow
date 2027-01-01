@@ -40,7 +40,7 @@ final class CohereLiveTranscriber: @unchecked Sendable {
     /// Un golpe fuerte y sin tono más corto que esto es la tecla, no una palabra.
     private static let longestClickFrames = 6 // 0,12 s
     /// Una respiración dura menos; algo más largo puede ser una palabra susurrada, que tampoco tiene tono.
-    private static let longestBreathFrames = 10 // 0,2 s
+    private static let longestBreathFrames = 8 // 0,16 s
     private static let voicedCorrelation: Float = 0.5
     /// Lo que repite cada alargue. Con menos ventana que el mínimo se transcribe entera.
     private static let shortestTailOverlapFrames = 100
