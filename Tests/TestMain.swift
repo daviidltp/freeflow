@@ -10,6 +10,7 @@ struct FreeFlowTests {
         ModelConfigurationTests.run()
         RecordingCaptureTimingTests.run()
         MicrophoneSelectionCoreTests.run()
+        LiveAudioLevelNormalizerTests.run()
         RecordingTimerPreferenceTests.run()
         DockIconPreferenceTests.run()
         DictationStatsTests.run()
